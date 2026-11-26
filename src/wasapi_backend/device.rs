@@ -544,6 +544,17 @@ fn playback_loop(
                     trace!("Playback received chunk.");
                     if !running {
                         running = true;
+                        // The first pass fills the whole endpoint buffer before the stream
+                        // starts. Prime for that on top of the target level, so the queue
+                        // still holds the target level once the endpoint buffer is full.
+                        // Otherwise a capture that delivers in real time has nothing left
+                        // for the next pass, and the start begins with an underrun.
+                        // A restart finds the endpoint buffer already full of silence.
+                        let first_fill = if starting {
+                            buffer_free_frame_count as usize
+                        } else {
+                            0
+                        };
                         if starting {
                             starting = false;
                         } else {
@@ -553,7 +564,7 @@ fn playback_loop(
                         let queued_frames = (sample_queue.len() + ringbuffer.occupied_len())
                             .saturating_sub(bytes)
                             / blockalign;
-                        let silence = priming_frames(target_level, queued_frames);
+                        let silence = priming_frames(target_level + first_fill, queued_frames);
                         debug!(
                             "Playback, inserting {silence} silent frames to reach target delay."
                         );
