@@ -315,6 +315,13 @@ class Feeder:
             self.process.kill()
         self.process.wait(timeout=5)
         self._thread.join(timeout=5)
+        # Close the pipe here, or the garbage collector does it later, fails to flush
+        # what is left in the buffer into the dead aplay, and pytest reports the
+        # BrokenPipeError against whichever test is running at that moment.
+        try:
+            self.process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
 
 
 class DummyClock:

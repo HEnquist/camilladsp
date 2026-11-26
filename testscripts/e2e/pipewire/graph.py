@@ -301,6 +301,12 @@ class Feeder:
         self.process.kill()
         self.process.wait(timeout=5.0)
         self._thread.join(timeout=5.0)
+        # Same as the ALSA feeder: close the pipe now, so the garbage collector does not
+        # hit a BrokenPipeError flushing it into the dead pw-cat during a later test.
+        try:
+            self.process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
 
 
 def record(frames, rate=NOMINAL_RATE, target=SINK_NODE, channels=2):
