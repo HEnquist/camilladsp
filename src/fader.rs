@@ -312,6 +312,9 @@ impl Faders {
 }
 
 #[cfg(test)]
+mod volume_mute_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::filters::Filter;
