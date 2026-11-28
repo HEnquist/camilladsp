@@ -247,9 +247,10 @@ impl Faders {
             }
             fader.ramp_chunks = ramp_chunks;
             fader.limit = settings.limit;
-            // A lowered limit applies from the next chunk. That chunk also
-            // sees the new limited target, and a running ramp carries on from
-            // the limit.
+            // A lowered limit applies from the next chunk, and a running ramp
+            // carries on from the limit. Lowering the target here keeps the
+            // next chunk from seeing it as a new volume and restarting the ramp.
+            fader.target_db = fader.target_db.min(fader.limit);
             if fader.current_db > fader.limit {
                 fader.current_db = fader.limit;
             }
@@ -273,6 +274,11 @@ impl Faders {
 
             if changed || resumed_after_pause {
                 let stays_muted = fader.mute && shared_mute;
+                if fader.mute && fader.ramp_left == 0 {
+                    // Silent, so the level is only where an unmute fades in
+                    // from. Move it along with the target.
+                    fader.current_db = MUTE_LEVEL_DB.min(target_db);
+                }
                 fader.target_db = target_db;
                 fader.mute = shared_mute;
                 if fader.ramp_chunks == 0 || resumed_after_pause {
@@ -285,9 +291,6 @@ impl Faders {
                     // Nothing is heard of the new target until unmute. A
                     // running mute fade carries on and ends on time, and a
                     // settled mute stays silent.
-                    if fader.ramp_left == 0 {
-                        fader.settle();
-                    }
                 } else {
                     trace!(
                         "fader {idx}: starting ramp {} -> {}, mute: {}",
@@ -306,11 +309,16 @@ impl Faders {
                 let start_db = fader.current_db;
                 // The last step lands exactly on the settled level, so that the
                 // constant gain that follows continues without a step.
-                let end_db = if fader.ramp_left == 1 {
+                let mut end_db = if fader.ramp_left == 1 {
                     fader.settled_level()
                 } else {
                     start_db + (fader.settled_level() - start_db) / fader.ramp_left as f32
                 };
+                // A mute fade never gets louder, also when a raised limit
+                // lifts a target that was below the mute level.
+                if fader.mute {
+                    end_db = end_db.min(start_db);
+                }
                 trace!("fader {idx}: ramp, {} chunks left", fader.ramp_left);
                 self.levels.set_ramp(idx, start_db, end_db);
                 fader.current_db = end_db;

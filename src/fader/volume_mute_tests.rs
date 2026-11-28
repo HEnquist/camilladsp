@@ -354,6 +354,21 @@ fn mute_fade_ends_on_time_through_a_raised_limit() {
     assert_never_rises(&chunks, "mute fade");
 }
 
+/// Raising a limit that was below the mute level lifts the target above it, and the mute fade
+/// must still not get louder. From the review of PR #593.
+#[test]
+fn mute_fade_never_rises_through_a_released_deep_limit() {
+    let mut rig = Rig::new(AUX1, RAMP_MS, 0.0);
+    rig.set_mute(true);
+    let mut chunks = rig.run(1);
+    rig.reload(RAMP_MS, -120.0);
+    chunks.extend(rig.run(4));
+    rig.reload(RAMP_MS, 0.0);
+    chunks.extend(rig.run(2 * RAMP_CHUNKS));
+    assert_never_rises(&chunks, "mute fade");
+    assert_eq!(silent_from(&chunks), Some(RAMP_CHUNKS));
+}
+
 // ---- Limits ----
 
 /// A lowered limit caps the level from the next chunk, also in the middle of a ramp that is
@@ -382,6 +397,20 @@ fn lowered_limit_caps_a_ramp_up() {
     assert_level(after.last().unwrap(), -40.0, "settled");
 }
 
+/// A lowered limit turns a running ramp towards it, and the ramp still ends when it was going
+/// to. From the review of PR #593.
+#[test]
+fn lowered_limit_keeps_the_end_of_a_ramp_up() {
+    let mut rig = Rig::new(AUX1, RAMP_MS, NO_LIMIT);
+    rig.set_volume(-60.0);
+    rig.settle();
+    rig.set_volume(0.0);
+    rig.run(3);
+    rig.reload(RAMP_MS, -20.0);
+    let after = rig.run(2 * RAMP_CHUNKS);
+    assert_level(&after[RAMP_CHUNKS - 3], -20.0, "at the end of the ramp");
+}
+
 /// A reload that changes both the ramp time and the limit restarts the ramp at the new speed,
 /// and the restarted ramp must respect the new limit.
 #[test]
@@ -402,6 +431,18 @@ fn lowered_limit_caps_a_settled_level() {
     rig.reload(RAMP_MS, -40.0);
     for chunk in rig.run(2 * RAMP_CHUNKS) {
         assert_level(&chunk, -40.0, "after lowering the limit");
+    }
+}
+
+/// The limit is a ceiling, also when it moves by less than a volume change has to before it
+/// counts. From the review of PR #593.
+#[test]
+fn slightly_lowered_limit_caps_a_settled_level() {
+    let mut rig = Rig::new(AUX1, RAMP_MS, 0.0);
+    rig.settle();
+    rig.reload(RAMP_MS, -0.005);
+    for chunk in rig.run(3) {
+        assert_level(&chunk, -0.005, "after lowering the limit");
     }
 }
 
@@ -491,6 +532,20 @@ fn unmute_below_the_mute_level_never_overshoots() {
     rig.settle();
     rig.set_volume(-120.0);
     rig.settle();
+    rig.set_mute(false);
+    let chunks = rig.run(2 * RAMP_CHUNKS);
+    assert_at_most(&chunks, -120.0, "unmuting");
+    assert_never_falls(&chunks, "unmuting");
+}
+
+/// The same, with the volume change and the unmute arriving within one chunk.
+/// From the review of PR #593.
+#[test]
+fn unmute_below_the_mute_level_in_the_same_chunk_never_overshoots() {
+    let mut rig = Rig::new(MAIN, RAMP_MS, NO_LIMIT);
+    rig.set_mute(true);
+    rig.settle();
+    rig.set_volume(-120.0);
     rig.set_mute(false);
     let chunks = rig.run(2 * RAMP_CHUNKS);
     assert_at_most(&chunks, -120.0, "unmuting");
