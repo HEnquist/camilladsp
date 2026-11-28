@@ -23,6 +23,7 @@
 //! The chunks are 10 ms long and the ramps 100 ms, so a ramp takes ten chunks.
 
 use super::*;
+use crate::ToF64;
 use crate::filters::Filter;
 use crate::filters::basicfilters::Volume;
 
@@ -127,7 +128,7 @@ impl Rig {
         self.faders.prepare_chunk();
         let mut waveform = vec![1.0 as CamillaFloat; CHUNKSIZE];
         self.volume.process_waveform(&mut waveform);
-        waveform.into_iter().map(|gain| gain as f64).collect()
+        waveform.into_iter().map(|gain| gain.to_f64()).collect()
     }
 
     fn run(&mut self, chunks: usize) -> Chunks {
@@ -512,17 +513,24 @@ fn volume_change_during_a_ramp_continues_smoothly() {
     assert_level(chunks.last().unwrap(), -60.0, "settled");
 }
 
-/// An external volume is applied by something else, for example the DAC. The fader only tracks
-/// it, for the Loudness filter, and must report the new level at once.
+/// An external volume is applied by something else, for example the DAC, and the fader only
+/// tracks it for a Loudness filter. The documented setup is an Aux fader without a Volume
+/// filter, which has no ramp, so the Loudness filter sees the new level at once.
 #[test]
-fn external_volume_applies_without_a_ramp() {
-    let mut rig = Rig::new(MAIN, RAMP_MS, NO_LIMIT);
-    rig.settle();
+fn external_volume_on_an_aux_fader_applies_at_once() {
+    let params = Arc::new(ProcessingParameters::default());
+    let mut faders = Faders::new(
+        [UNUSED_AUX_FADER; NUM_FADERS],
+        params.clone(),
+        CHUNKSIZE,
+        SAMPLERATE,
+    );
+    faders.prepare_chunk();
     // What `SetFaderExternalVolume` does.
-    rig.params.set_target_volume(MAIN, -30.0);
-    rig.params.set_current_volume(MAIN, -30.0);
-    rig.chunk();
-    assert_eq!(rig.faders.levels().level_db(MAIN), -30.0);
+    params.set_target_volume(AUX1, -30.0);
+    params.set_current_volume(AUX1, -30.0);
+    faders.prepare_chunk();
+    assert_eq!(faders.levels().level_db(AUX1), -30.0);
 }
 
 // ---- Pauses ----
