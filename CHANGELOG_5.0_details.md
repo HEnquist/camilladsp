@@ -151,6 +151,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the short version.
 - The default `adjust_interval_s` is 2 s instead of 10 s. The PI controller reacts over a time
   proportional to the interval, so it is now about five times faster, while its corrections stay
   smooth. The dead-beat controller is tuned for intervals of about this length.
+- Alsa: the playback buffer level is only published when rate adjust is enabled, like in the
+  other backends.
 - CoreAudio: the capture, processing, filter worker and playback threads join the audio workgroup
   of the playback device, or of the capture device when playback is not CoreAudio.
   The workgroup tells the scheduler that the threads work against the deadline of the device's IO
