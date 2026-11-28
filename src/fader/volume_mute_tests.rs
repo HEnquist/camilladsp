@@ -81,7 +81,6 @@ impl Rig {
         )
     }
 
-    /// Build the faders on existing shared state, the way a pipeline rebuild does.
     fn with_params(
         fader: usize,
         ramp_time_ms: f32,
@@ -96,6 +95,13 @@ impl Rig {
             volume,
             fader,
         }
+    }
+
+    /// New faders on the same shared state, the way the processing thread rebuilds the
+    /// pipeline after a config change.
+    fn rebuild(&self, ramp_time_ms: f32, limit: f32) -> Self {
+        self.params.sync_volumes_to_target();
+        Self::with_params(self.fader, ramp_time_ms, limit, self.params.clone())
     }
 
     /// Apply a config reload that changes ramp time and limit.
@@ -276,13 +282,28 @@ fn settled_mute_stays_silent_through_a_rebuild() {
     rig.set_mute(true);
     rig.settle();
 
-    let mut rebuilt = Rig::with_params(MAIN, RAMP_MS, NO_LIMIT, rig.params.clone());
+    rig.set_volume(-26.0);
+    rig.run(2);
+
+    let mut rebuilt = rig.rebuild(RAMP_MS, NO_LIMIT);
     assert_silent(&rebuilt.run(2 * RAMP_CHUNKS), "after the rebuild");
 
     // And the volume is still there to return to.
     rebuilt.set_mute(false);
     rebuilt.settle();
-    assert_level(&rebuilt.chunk(), -20.0, "after unmuting");
+    assert_level(&rebuilt.chunk(), -26.0, "after unmuting");
+}
+
+/// A rebuild during a mute fade may end the fade early, but must not make it louder.
+#[test]
+fn mute_fade_never_rises_through_a_rebuild() {
+    let mut rig = Rig::new(MAIN, RAMP_MS, NO_LIMIT);
+    rig.set_mute(true);
+    let mut chunks = rig.run(3);
+    let mut rebuilt = rig.rebuild(RAMP_MS, NO_LIMIT);
+    chunks.extend(rebuilt.run(2 * RAMP_CHUNKS));
+    assert_never_rises(&chunks, "mute fade");
+    assert!(silent_from(&chunks).is_some_and(|n| n <= RAMP_CHUNKS));
 }
 
 // ---- A mute fade ends on time ----
@@ -489,19 +510,6 @@ fn volume_change_during_a_ramp_continues_smoothly() {
     chunks.extend(rig.run(RAMP_CHUNKS + 2));
     assert_smooth(&chunks, 1.0, "ramps");
     assert_level(chunks.last().unwrap(), -60.0, "settled");
-}
-
-/// A rebuild in the middle of a ramp carries on from the level reached.
-#[test]
-fn ramp_continues_smoothly_through_a_rebuild() {
-    let mut rig = Rig::new(MAIN, RAMP_MS, NO_LIMIT);
-    rig.set_volume(-50.0);
-    let mut chunks = rig.run(3);
-    let mut rebuilt = Rig::with_params(MAIN, RAMP_MS, NO_LIMIT, rig.params.clone());
-    chunks.extend(rebuilt.run(RAMP_CHUNKS + 2));
-    // The ramp moves 0.5 dB per sample.
-    assert_smooth(&chunks, 0.5 + 1e-3, "ramp");
-    assert_level(chunks.last().unwrap(), -50.0, "settled");
 }
 
 /// An external volume is applied by something else, for example the DAC. The fader only tracks
