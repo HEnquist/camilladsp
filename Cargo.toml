@@ -4,7 +4,7 @@ version.workspace = true
 authors = ["Henrik Enquist <henrik.enquist@gmail.com>"]
 edition = "2024"
 description = "A flexible tool for processing audio"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "GPL-3.0-only OR MPL-2.0"
 readme = "README.crates.md"
 repository = "https://github.com/HEnquist/camilladsp"
@@ -63,69 +63,68 @@ name = "camilladsp"
 path = "src/bin.rs"
 
 [target.'cfg(target_os="linux")'.dependencies]
-alsa = "0.9.0"
-alsa-sys = "0.3.1"
-nix = { version = "0.30", features = ["poll", "signal"] }
+alsa = "0.12.1"
+alsa-sys = "0.6.1"
+nix = { version = "0.32", features = ["poll", "signal"] }
 # The v0_3_44 feature unlocks the key constants added up to PipeWire 0.3.44, of which we need
 # PW_KEY_TARGET_OBJECT. It sets the minimum PipeWire version to build against, which is well
 # below what any distro that ships PipeWire has.
-pipewire = { version = "0.9", optional = true, features = ["v0_3_44"] }
+pipewire = { version = "0.10", optional = true, features = ["v0_3_44"] }
 
 [target.'cfg(target_os="macos")'.dependencies]
-coreaudio-rs = "0.13.0"
-objc2-core-audio = "0.3.1"
-objc2-core-audio-types = "0.3.1"
-objc2-core-foundation = "0.3.1"
-objc2-audio-toolbox = "0.3.1"
+coreaudio-rs = "0.14.2"
+objc2-core-audio = "0.3.2"
+objc2-core-audio-types = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-audio-toolbox = "0.3.2"
 dispatch = "0.2.0"
 libc = "0.2.172"
 
 [target.'cfg(windows)'.dependencies]
-wasapi = "0.25.0"
-# wasapi = { version = "0.25.0", path = "../wasapi-rs" }
-windows = {version = "0.62.0", features = ["Win32_System_Threading", "Win32_System_Com", "Win32_Foundation"] }
-azo = "0.1.0"
+wasapi = "0.28.0"
+# wasapi = { version = "0.28.0", path = "../wasapi-rs" }
+windows = {version = "0.62.2", features = ["Win32_System_Threading", "Win32_System_Com", "Win32_Foundation"] }
+azo = { version = "0.6.1", default-features = false }
 
 [dependencies]
 camilladsp-schema = { version = "=5.0.0-beta.2", path = "camilladsp-schema" }
 serde ={ version = "1.0", features = ["derive", "rc"] }
 yaml_serde = "0.10.3"
 serde_json = "1.0"
-json-patch = "4.0.0"
-realfft = "3.4.0"
+json-patch = "5.0.0"
+realfft = "3.5.1"
 #realfft = { git = "https://github.com/HEnquist/realfft", branch = "better_errors" }
 num-complex = "0.4"
 num-traits = "0.2"
-signal-hook = "0.3.8"
-rand = { version = "0.9.1", default-features = false, features = ["small_rng", "std", "os_rng"] }
-rand_distr = "0.5.1"
+signal-hook = "0.4.6"
+rand = { version = "0.10.4", default-features = false, features = ["std", "sys_rng"] }
+rand_distr = "0.6.0"
 clap = { version = "4.5.4", features = ["cargo"] }
 git-version = "0.3"
 log = "0.4.14"
-flexi_logger = { version = "0.30.2", features = ["async", "colors"] }
-chrono = "0.4"
-tungstenite = "0.26.1"
+flexi_logger = { version = "0.32.0", features = ["async", "colors"] }
+tungstenite = "0.30.0"
 native-tls = { version = "0.2.7", optional = true }
-rubato = "5.0"
+rubato = "5.1"
 #rubato = { git = "https://github.com/HEnquist/rubato", branch = "preview_1.0" }
-parking_lot = { version = "0.12.1", features = ["hardware-lock-elision"] }
+parking_lot = "0.13.0"
 crossbeam-channel = "0.5"
 crossbeam-queue = "0.3"
 rayon = "1.10.0"
 # Real-time thread promotion. On Linux it promotes via rtkit over D-Bus with the "rtkit" feature, and
 # natively with SCHED_FIFO without it, see src/utils/rt_priority.rs.
-audio_thread_priority = { version = "0.36.0", default-features = false }
-ringbuf = "0.4.7"
+audio_thread_priority = { version = "0.38.0", default-features = false }
+ringbuf = "0.6.0"
 #audioadapter = { version = "5.0.0", path = "../audioadapter-rs/audioadapter" }
 #audioadapter-sample = { version = "5.1.0", path = "../audioadapter-rs/audioadapter-sample" }
 #audioadapter-buffers = { version = "5.1.0", path = "../audioadapter-rs/audioadapter-buffers" }
 audioadapter = "5.0.0"
-audioadapter-sample = "5.1.0"
-audioadapter-buffers = "5.1.0"
-waveadapter = "0.3.0"
+audioadapter-sample = "5.2.0"
+audioadapter-buffers = "5.2.0"
+waveadapter = "0.3.1"
 
 [dev-dependencies]
-criterion = "0.6"
+criterion = "0.8"
 
 [[bench]]
 name = "filters"

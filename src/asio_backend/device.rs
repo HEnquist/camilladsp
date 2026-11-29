@@ -31,6 +31,7 @@ use crossbeam_channel::{TrySendError, bounded};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use ringbuf::{HeapRb, traits::*};
 
+use azo::driver::Driver;
 use azo::dto::ChannelId;
 use azo::sys::{
     AsioMessage, Bool, BufferSwitch, BufferSwitchTimeInfo, Callbacks, MessageSelector, SampleRate,

@@ -44,7 +44,7 @@ fn custom_colored_logger_format(
     write!(
         w,
         "{} {:<5} [{}] <{}:{}> {}",
-        now.now().format("%Y-%m-%d %H:%M:%S%.6f"),
+        now.format("%Y-%m-%d %H:%M:%S%.6f"),
         flexi_logger::style(level).paint(level.to_string()),
         record.module_path().unwrap_or("*unknown module*"),
         record.file().unwrap_or("*unknown file*"),
@@ -62,7 +62,7 @@ pub fn custom_logger_format(
     write!(
         w,
         "{} {:<5} [{}] <{}:{}> {}",
-        now.now().format("%Y-%m-%d %H:%M:%S%.6f"),
+        now.format("%Y-%m-%d %H:%M:%S%.6f"),
         record.level(),
         record.module_path().unwrap_or("*unknown module*"),
         record.file().unwrap_or("*unknown file*"),

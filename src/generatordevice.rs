@@ -24,7 +24,7 @@ use std::thread;
 
 use parking_lot::RwLock;
 
-use rand::{SeedableRng, rngs::SmallRng};
+use rand::rngs::SmallRng;
 use rand_distr::{Distribution, Uniform};
 
 use crate::CamillaFloat;
@@ -100,7 +100,7 @@ pub(crate) struct NoiseGenerator {
 
 impl NoiseGenerator {
     pub(crate) fn new(amplitude: CamillaFloat) -> Self {
-        let rng = SmallRng::from_os_rng();
+        let rng = rand::make_rng();
         let distribution = Uniform::new_inclusive(-amplitude, amplitude).unwrap();
         NoiseGenerator { rng, distribution }
     }
