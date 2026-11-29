@@ -16,7 +16,7 @@
 // Mozilla Public License along with this program. If not, see
 // <https://www.gnu.org/licenses/> and <https://www.mozilla.org/MPL/2.0/>.
 
-use rand::{Rng, SeedableRng, rngs::SmallRng};
+use rand::{RngExt, rngs::SmallRng};
 use rand_distr::{Distribution, Uniform};
 use std::collections::VecDeque;
 
@@ -622,7 +622,7 @@ pub trait Ditherer {
 // randomness. Must be cached not only to increase performance, but more
 // importantly: keep state and not repeat the same sequences.
 fn create_rng() -> SmallRng {
-    SmallRng::from_os_rng()
+    rand::make_rng()
 }
 
 // Spectrally-white triangular-pdf (TPDF) dither.

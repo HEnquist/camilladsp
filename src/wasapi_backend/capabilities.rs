@@ -39,7 +39,7 @@ pub fn list_device_names(input: bool) -> Vec<(String, String)> {
 
     let names = enumerator
         .map(|en| {
-            en.get_device_collection(&direction)
+            en.get_device_collection(direction)
                 .map(|coll| list_device_names_in_collection(&coll).unwrap_or_default())
                 .unwrap_or_default()
         })
@@ -140,7 +140,7 @@ pub fn get_device_capabilities(
         }
     };
 
-    let collection = match enumerator.get_device_collection(&direction) {
+    let collection = match enumerator.get_device_collection(direction) {
         Ok(c) => c,
         Err(_) => {
             return Err(crate::DeviceError::Other(

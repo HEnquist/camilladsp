@@ -21,6 +21,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 
+use azo::driver::Driver;
 use azo::dto::ChannelId;
 use azo::sys::{Callbacks, SampleType};
 
@@ -254,7 +255,7 @@ pub(crate) unsafe fn create_asio_buffers(
 pub(crate) fn dispose_asio_buffers(devname: &str) -> Result<(), ConfigError> {
     with_driver(devname, |driver| {
         driver
-            .dispose_all_buffers()
+            .dispose_buffers()
             .map_err(|err| ConfigError::new(&format!("disposeBuffers failed: {err:?}")))
     })
 }

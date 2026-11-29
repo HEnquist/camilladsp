@@ -48,7 +48,7 @@ pub fn limiter_parameters(
 /// The `attack_samples` newest history samples, followed by the current chunk.
 /// Oldest samples come first.
 fn lookahead_window<'a>(
-    history: &'a LocalRb<Heap<CamillaFloat>>,
+    history: &'a mut LocalRb<Heap<CamillaFloat>>,
     attack_samples: usize,
     current: &'a [CamillaFloat],
 ) -> [&'a [CamillaFloat]; 3] {
@@ -131,7 +131,7 @@ impl LookaheadGain {
 
         // Backward pass turning peaks into linear ramps.
         {
-            let window = lookahead_window(&self.history, attack_samples, detection);
+            let window = lookahead_window(&mut self.history, attack_samples, detection);
             let mut peak = 1.0;
             let mut samples_since_peak = attack_samples + 1;
             let mut i = attack_samples + len;
@@ -216,7 +216,7 @@ impl LookaheadGain {
         // Apply gain reduction to delayed samples
         {
             let attack_samples = self.attack_samples;
-            let window = lookahead_window(&self.history, attack_samples, waveform);
+            let window = lookahead_window(&mut self.history, attack_samples, waveform);
             let mut gains = self.gain[..len].iter_mut();
             for samples in window {
                 for (sample, gain) in samples.iter().zip(gains.by_ref()) {

@@ -103,21 +103,21 @@ fn build_wave_format(
 ) -> wasapi::WaveFormat {
     match sample_format {
         BinarySampleFormat::S16_LE => {
-            wasapi::WaveFormat::new(16, 16, &wasapi::SampleType::Int, samplerate, channels, None)
+            wasapi::WaveFormat::new(16, 16, wasapi::SampleType::Int, samplerate, channels, None)
         }
         BinarySampleFormat::S24_4_LJ_LE => {
-            wasapi::WaveFormat::new(32, 24, &wasapi::SampleType::Int, samplerate, channels, None)
+            wasapi::WaveFormat::new(32, 24, wasapi::SampleType::Int, samplerate, channels, None)
         }
         BinarySampleFormat::S24_3_LE => {
-            wasapi::WaveFormat::new(24, 24, &wasapi::SampleType::Int, samplerate, channels, None)
+            wasapi::WaveFormat::new(24, 24, wasapi::SampleType::Int, samplerate, channels, None)
         }
         BinarySampleFormat::S32_LE => {
-            wasapi::WaveFormat::new(32, 32, &wasapi::SampleType::Int, samplerate, channels, None)
+            wasapi::WaveFormat::new(32, 32, wasapi::SampleType::Int, samplerate, channels, None)
         }
         BinarySampleFormat::F32_LE => wasapi::WaveFormat::new(
             32,
             32,
-            &wasapi::SampleType::Float,
+            wasapi::SampleType::Float,
             samplerate,
             channels,
             None,
@@ -175,7 +175,7 @@ fn get_supported_wave_format(
         },
         wasapi::ShareMode::Shared => {
             let wave_format = build_wave_format(&BinarySampleFormat::F32_LE, samplerate, channels);
-            match audio_client.is_supported(&wave_format, sharemode) {
+            match audio_client.is_supported(&wave_format, *sharemode) {
                 Ok(None) => {
                     debug!("Device supports format {wave_format:?}.");
                     Ok((wave_format, BinarySampleFormat::F32_LE))
@@ -211,7 +211,7 @@ fn find_device(
     };
     let enumerator = wasapi::DeviceEnumerator::new()?;
     let device = if let Some(name) = devname {
-        let collection = enumerator.get_device_collection(&adjusted_direction)?;
+        let collection = enumerator.get_device_collection(adjusted_direction)?;
         debug!(
             "Available {} devices: {:?}.",
             direction_name,
@@ -219,7 +219,7 @@ fn find_device(
         );
         collection.get_device_with_name(name)?
     } else {
-        enumerator.get_default_device(&adjusted_direction)?
+        enumerator.get_default_device(adjusted_direction)?
     };
     trace!("Found {direction_name} device {devname:?}.");
     Ok(device)
@@ -327,7 +327,7 @@ fn open_playback(
         },
     };
     debug!("Playback stream mode: {mode:?}");
-    audio_client.initialize_client(&wave_format, &wasapi::Direction::Render, &mode)?;
+    audio_client.initialize_client(&wave_format, wasapi::Direction::Render, mode, None)?;
     debug!(
         "Playback default period {def_time}, min period {min_time}, aligned period {aligned_time}."
     );
@@ -402,7 +402,7 @@ fn open_capture(
         },
     };
     debug!("Capture stream mode: {mode:?}");
-    audio_client.initialize_client(&wave_format, &wasapi::Direction::Capture, &mode)?;
+    audio_client.initialize_client(&wave_format, wasapi::Direction::Capture, mode, None)?;
     debug!("Initialized capture audio client.");
     let handle = if !polling {
         Some(audio_client.set_get_eventhandle()?)
@@ -604,11 +604,7 @@ fn playback_loop(
             }
         }
         let nbr_bytes = blockalign * buffer_free_frame_count as usize;
-        render_client.write_to_device(
-            buffer_free_frame_count as usize,
-            &sample_queue.make_contiguous()[..nbr_bytes],
-            None,
-        )?;
+        render_client.write_to_device(&sample_queue.make_contiguous()[..nbr_bytes], None)?;
         sample_queue.drain(..nbr_bytes);
         let mut curr_buffer_fill = sample_queue.len() / blockalign + sync.rx_play.len() * chunksize;
         // VB-Cable workaround, see above.
@@ -784,12 +780,9 @@ fn capture_loop(
                     debug!("Expected {available_frames} frames, got {nbr_frames_read}.");
                 }
                 let nbr_bytes_loop = nbr_frames_read as usize * blockalign;
+                // wasapi already writes silent packets as zeros.
                 if bufferinfo.flags.silent {
                     debug!("Captured a buffer marked as silent.");
-                    data.iter_mut()
-                        .skip(nbr_bytes)
-                        .take(nbr_bytes_loop)
-                        .for_each(|val| *val = 0);
                 }
                 nbr_bytes += nbr_bytes_loop;
                 if audio_client.get_sharemode() == Some(wasapi::ShareMode::Exclusive)
