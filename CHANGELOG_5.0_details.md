@@ -213,6 +213,17 @@ See [CHANGELOG.md](CHANGELOG.md) for the short version.
   louder from it than the old ones would have. A pole near DC amplifies inherited state by a factor
   of several hundred, so swapping a peaking EQ for a 25 Hz highpass while audio was playing
   previously peaked at sixteen times full scale.
+- Changing the volume or the limit of a muted fader no longer restarts the volume ramp.
+  On a settled mute, the restarted ramp went from -100 dB to -100 dB, so the signal came through
+  at -100 dB for one ramp time instead of being silent.
+  During a mute ramp, the restart made silence come up to one ramp time late.
+  The new volume is now stored and used after unmuting, and a mute ramp ends on time.
+- A lowered volume limit now applies from the next chunk also in the middle of a ramp.
+  A ramp heading below the new limit used to carry on from where it would have been without the
+  limit, and stayed above the limit until it caught up.
+  A ramp now steps from the level reached, and still ends when it was going to.
+- Muting a fader set below -100 dB no longer raises the level towards -100 dB before it goes
+  silent, and unmuting to such a volume no longer starts the ramp at -100 dB.
 - Processors before the first mixer no longer lose the channels they read when the mixer does not
   use them. Those channels were not captured, which made the `Compressor` and `NoiseGate` panic,
   the multichannel `LookaheadLimiter` react to stale peaks, and `RACE` skip its processing.

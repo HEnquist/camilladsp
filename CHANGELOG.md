@@ -39,6 +39,9 @@ Bugfixes:
 - Waiting for data between the audio threads no longer yields the CPU,
   which could delay a real-time thread by several ms, mostly on macOS.
 - `DiffEq` filters with an `a0` other than 1.0 now get the correct gain.
+- Changing the volume of a muted fader no longer lets the signal through at -100 dB,
+  or delays the end of a mute ramp.
+- A lowered volume limit now applies at once also in the middle of a volume ramp.
 - PipeWire: an `autoconnect_to` target that is not found no longer falls back to the default device.
 - File playback writes correct wav header sizes.
 - Alsa: a capture overrun no longer stops processing when capture and playback share a USB device.

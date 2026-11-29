@@ -941,6 +941,9 @@ in the `devices` section.
 The value must not be negative. If left out or set to `null`, it defaults to 400 ms.
 Changes made while playback is paused or stalled are applied directly when playback resumes,
 since ramping from the level that was current before the pause would fade in at the wrong volume.
+For the same reason, a ramp that was running when playback paused is finished at once on resume.
+Changing the volume of a muted fader does not lift the mute, and does not delay a mute ramp.
+The new volume is stored and used when the fader is unmuted.
 
 The range of the volume control can be limited.
 Set the `volume_limit` to the desired maximum volume value.
