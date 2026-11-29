@@ -196,6 +196,38 @@ def test_reload_picks_up_an_edit_on_disk(start_cdsp, config_file):
     assert cdsp.send("GetState") == "Running"
 
 
+@pytest.mark.parametrize(
+    "result, message",
+    [("ConfigReadError", "chunksize"), ("ConfigValidationError", "nosuchfilter")],
+    ids=["unparseable", "invalid"],
+)
+def test_reload_of_a_bad_file_says_what_is_wrong(start_cdsp, config_file, result, message):
+    """A file that does not parse and one that does not validate give different errors."""
+    path = config_file()
+    cdsp = start_cdsp(config=path)
+    if result == "ConfigReadError":
+        with open(path, "w") as conf:
+            conf.write("devices:\n  samplerate: 48000\n")
+    else:
+        config_file({"names: [testgain]": "names: [nosuchfilter]"}, path=path)
+
+    reply = cdsp.send_raw("Reload")
+    assert reply["result"] == result
+    assert message in reply["message"]
+    assert cdsp.send("GetState") == "Running"
+
+
+def test_config_value_errors_name_the_path(cdsp):
+    """A pointer that leads nowhere should be named in the error, for both directions."""
+    reply = cdsp.send_raw("GetConfigValue", "/no/such/path")
+    assert reply["result"] == "InvalidRequestError"
+    assert "'/no/such/path' does not exist" in reply["message"]
+
+    reply = cdsp.send_raw("SetConfigValue", 1, pointer="/no/such/path")
+    assert reply["result"] == "InvalidRequestError"
+    assert "'/no/such/path'" in reply["message"]
+
+
 def test_previous_config_is_kept_when_processing_stops(start_cdsp):
     """The previous config is recorded when a session ends, not on every hot reload."""
     cdsp = start_cdsp(extra_args=["--wait"])

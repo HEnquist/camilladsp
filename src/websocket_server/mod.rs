@@ -60,7 +60,7 @@ use self::utils::{
     playback_signal_peak, playback_signal_peak_since, playback_signal_peak_since_last,
     playback_signal_rms, playback_signal_rms_since, playback_signal_rms_since_last,
     reset_capture_signal_global_peak, reset_playback_signal_global_peak, set_stream_timeout,
-    smooth_levels, smoothing_alpha, stream_invalid_reply, validate_vu_subscription,
+    smooth_levels, smoothing_alpha, stream_invalid_reply, submit_config, validate_vu_subscription,
 };
 #[cfg(feature = "secure-websocket")]
 use self::utils::{accept_secure_stream, make_acceptor};
@@ -760,50 +760,13 @@ fn handle_command(
         WsCommand::Reload {} => {
             let cfg_path = shared_data_inst.active_config_path.lock().clone();
             match cfg_path {
-                Some(path) => match config::load_config(path.as_str()) {
-                    Ok(mut conf) => match config::validate_config(&mut conf, Some(path.as_str())) {
-                        Ok(impulses) => {
-                            debug!("WS: Config file loaded successfully, send to controller");
-                            match shared_data_inst.command_sender.try_send(
-                                ControllerMessage::ConfigChanged(Box::new(conf), impulses),
-                            ) {
-                                Ok(()) => Some(WsReply::Reload {
-                                    result: WsResult::Ok,
-                                }),
-                                Err(TrySendError::Full(_)) => {
-                                    debug!("Error sending reload message, too many requests");
-                                    Some(WsReply::Reload {
-                                        result: WsResult::RateLimitExceededError,
-                                    })
-                                }
-                                Err(TrySendError::Disconnected(_)) => {
-                                    debug!(
-                                        "Error sending reload message, channel was disconnected"
-                                    );
-                                    Some(WsReply::Reload {
-                                        result: WsResult::ShutdownInProgressError,
-                                    })
-                                }
-                            }
-                        }
-                        Err(err) => {
-                            debug!("Invalid config file: {err}");
-                            Some(WsReply::Reload {
-                                result: WsResult::ConfigReadError {
-                                    message: err.to_string(),
-                                },
-                            })
-                        }
-                    },
-                    Err(err) => {
-                        debug!("Config file validation error: {err}");
-                        Some(WsReply::Reload {
-                            result: WsResult::ConfigValidationError {
-                                message: err.to_string(),
-                            },
-                        })
-                    }
-                },
+                Some(path) => Some(WsReply::Reload {
+                    result: submit_config(
+                        config::load_config(&path),
+                        Some(&path),
+                        shared_data_inst,
+                    ),
+                }),
                 None => {
                     warn!("Config path not given, cannot reload");
                     Some(WsReply::Reload {
@@ -1345,7 +1308,7 @@ fn handle_command(
                 }),
                 None => Some(WsReply::GetConfigValue {
                     result: WsResult::InvalidRequestError {
-                        message: format!("The path '{pointer}' does not exit in the config"),
+                        message: format!("The path '{pointer}' does not exist in the config"),
                     },
                     value: serde_json::Value::Null,
                 }),
@@ -1424,94 +1387,20 @@ fn handle_command(
                 })
             }
         },
-        WsCommand::SetConfig { value: config_yml } => {
-            match yaml_serde::from_str::<config::Configuration>(&config_yml) {
-                Ok(mut conf) => match config::validate_config(&mut conf, None) {
-                    Ok(impulses) => {
-                        match shared_data_inst
-                            .command_sender
-                            .try_send(ControllerMessage::ConfigChanged(Box::new(conf), impulses))
-                        {
-                            Ok(()) => Some(WsReply::SetConfig {
-                                result: WsResult::Ok,
-                            }),
-                            Err(TrySendError::Full(_)) => {
-                                debug!("Error sending new config, too many requests");
-                                Some(WsReply::SetConfig {
-                                    result: WsResult::RateLimitExceededError,
-                                })
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                debug!("Error sending new config, channel was disconnected");
-                                Some(WsReply::SetConfig {
-                                    result: WsResult::ShutdownInProgressError,
-                                })
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        debug!("Error validating config: {error}");
-                        Some(WsReply::SetConfig {
-                            result: WsResult::ConfigValidationError {
-                                message: error.to_string(),
-                            },
-                        })
-                    }
-                },
-                Err(error) => {
-                    debug!("Error parsing yaml: {error}");
-                    Some(WsReply::SetConfig {
-                        result: WsResult::ConfigReadError {
-                            message: error.to_string(),
-                        },
-                    })
-                }
-            }
-        }
-        WsCommand::SetConfigJson { value: config_json } => {
-            match serde_json::from_str::<config::Configuration>(&config_json) {
-                Ok(mut conf) => match config::validate_config(&mut conf, None) {
-                    Ok(impulses) => {
-                        match shared_data_inst
-                            .command_sender
-                            .try_send(ControllerMessage::ConfigChanged(Box::new(conf), impulses))
-                        {
-                            Ok(()) => Some(WsReply::SetConfigJson {
-                                result: WsResult::Ok,
-                            }),
-                            Err(TrySendError::Full(_)) => {
-                                debug!("Error sending new config, too many requests");
-                                Some(WsReply::SetConfigJson {
-                                    result: WsResult::RateLimitExceededError,
-                                })
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                debug!("Error sending new config, channel was disconnected");
-                                Some(WsReply::SetConfigJson {
-                                    result: WsResult::ShutdownInProgressError,
-                                })
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        debug!("Error validating config: {error}");
-                        Some(WsReply::SetConfigJson {
-                            result: WsResult::ConfigValidationError {
-                                message: error.to_string(),
-                            },
-                        })
-                    }
-                },
-                Err(error) => {
-                    debug!("Error parsing json: {error}");
-                    Some(WsReply::SetConfigJson {
-                        result: WsResult::ConfigReadError {
-                            message: error.to_string(),
-                        },
-                    })
-                }
-            }
-        }
+        WsCommand::SetConfig { value: config_yml } => Some(WsReply::SetConfig {
+            result: submit_config(
+                yaml_serde::from_str::<config::Configuration>(&config_yml),
+                None,
+                shared_data_inst,
+            ),
+        }),
+        WsCommand::SetConfigJson { value: config_json } => Some(WsReply::SetConfigJson {
+            result: submit_config(
+                serde_json::from_str::<config::Configuration>(&config_json),
+                None,
+                shared_data_inst,
+            ),
+        }),
         WsCommand::PatchConfig { value } => {
             let mut conf_as_value =
                 serde_json::to_value(&*shared_data_inst.active_config.lock()).unwrap();
@@ -1524,49 +1413,13 @@ fn handle_command(
                 });
             }
             merge(&mut conf_as_value, &value);
-            let updated_conf = serde_json::from_value::<config::Configuration>(conf_as_value);
-            match updated_conf {
-                Ok(mut conf) => match config::validate_config(&mut conf, None) {
-                    Ok(impulses) => {
-                        match shared_data_inst
-                            .command_sender
-                            .try_send(ControllerMessage::ConfigChanged(Box::new(conf), impulses))
-                        {
-                            Ok(()) => Some(WsReply::PatchConfig {
-                                result: WsResult::Ok,
-                            }),
-                            Err(TrySendError::Full(_)) => {
-                                debug!("Error patching config, too many requests");
-                                Some(WsReply::PatchConfig {
-                                    result: WsResult::RateLimitExceededError,
-                                })
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                debug!("Error patching config, channel was disconnected");
-                                Some(WsReply::PatchConfig {
-                                    result: WsResult::ShutdownInProgressError,
-                                })
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        debug!("Error validating patched config: {error}");
-                        Some(WsReply::PatchConfig {
-                            result: WsResult::ConfigValidationError {
-                                message: error.to_string(),
-                            },
-                        })
-                    }
-                },
-                Err(error) => {
-                    debug!("Error parsing patched config: {error}");
-                    Some(WsReply::PatchConfig {
-                        result: WsResult::ConfigReadError {
-                            message: error.to_string(),
-                        },
-                    })
-                }
-            }
+            Some(WsReply::PatchConfig {
+                result: submit_config(
+                    serde_json::from_value::<config::Configuration>(conf_as_value),
+                    None,
+                    shared_data_inst,
+                ),
+            })
         }
         WsCommand::SetConfigValue { pointer, value } => {
             let mut conf_as_value =
@@ -1585,53 +1438,17 @@ fn handle_command(
             } else {
                 return Some(WsReply::SetConfigValue {
                     result: WsResult::InvalidRequestError {
-                        message: "The active config does not contain the path '{}'".to_string(),
+                        message: format!("The active config does not contain the path '{pointer}'"),
                     },
                 });
             }
-            let updated_conf = serde_json::from_value::<config::Configuration>(conf_as_value);
-            match updated_conf {
-                Ok(mut conf) => match config::validate_config(&mut conf, None) {
-                    Ok(impulses) => {
-                        match shared_data_inst
-                            .command_sender
-                            .try_send(ControllerMessage::ConfigChanged(Box::new(conf), impulses))
-                        {
-                            Ok(()) => Some(WsReply::SetConfigValue {
-                                result: WsResult::Ok,
-                            }),
-                            Err(TrySendError::Full(_)) => {
-                                debug!("Error patching config, too many requests");
-                                Some(WsReply::SetConfigValue {
-                                    result: WsResult::RateLimitExceededError,
-                                })
-                            }
-                            Err(TrySendError::Disconnected(_)) => {
-                                debug!("Error patching config, channel was disconnected");
-                                Some(WsReply::SetConfigValue {
-                                    result: WsResult::ShutdownInProgressError,
-                                })
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        debug!("Error validating patched config: {error}");
-                        Some(WsReply::SetConfigValue {
-                            result: WsResult::ConfigValidationError {
-                                message: error.to_string(),
-                            },
-                        })
-                    }
-                },
-                Err(error) => {
-                    debug!("Error parsing patched config: {error}");
-                    Some(WsReply::SetConfigValue {
-                        result: WsResult::ConfigReadError {
-                            message: error.to_string(),
-                        },
-                    })
-                }
-            }
+            Some(WsReply::SetConfigValue {
+                result: submit_config(
+                    serde_json::from_value::<config::Configuration>(conf_as_value),
+                    None,
+                    shared_data_inst,
+                ),
+            })
         }
         WsCommand::ReadConfig { value: config_yml } => {
             match yaml_serde::from_str::<config::Configuration>(&config_yml) {

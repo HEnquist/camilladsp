@@ -214,6 +214,11 @@ See [CHANGELOG.md](CHANGELOG.md) for the short version.
   and a filter or processor description rebuilt that filter or processor,
   which for a `Conv` filter meant reading the coefficient file again.
   The new descriptions are still stored and returned by `GetConfig`.
+- The websocket `Reload` command returned `ConfigValidationError` for a config file that could not
+  be read or parsed, and `ConfigReadError` for one that failed validation. They are now the right
+  way round, matching `SetConfig` and the other config commands.
+- The error from `SetConfigValue` for a JSON Pointer that is not in the config names the pointer,
+  instead of a literal `'{}'`.
 
 ### DSP
 - RACE clears subnormal feedback and delay state after each chunk, so an impulse that decays

@@ -13,15 +13,62 @@ use tungstenite::Message;
 use tungstenite::WebSocket;
 use tungstenite::accept;
 
+use crossbeam_channel::TrySendError;
+use std::fmt::Display;
+
 use super::{LocalData, SharedData};
 use crate::ProcessingState;
 use crate::Res;
 use crate::utils::decibels::linear_to_db_inplace;
+use crate::{ControllerMessage, config};
 use camilladsp_schema::protocol::{
     StateUpdate, StreamLevels, VuSubscription, WsCommand, WsReply, WsResult, WsSignalLevelSide,
 };
 
 const MAX_VU_TIME_CONSTANT_MS: f32 = 60_000.0;
+
+/// Validate a parsed config and send it to the controller to be applied.
+///
+/// `parsed` is the result of parsing the config, and a parse error gives `ConfigReadError`.
+/// `path` is the config file path, used to resolve relative paths in the config.
+pub(crate) fn submit_config<E: Display>(
+    parsed: Result<config::Configuration, E>,
+    path: Option<&str>,
+    shared_data: &SharedData,
+) -> WsResult {
+    let mut conf = match parsed {
+        Ok(conf) => conf,
+        Err(error) => {
+            debug!("Error reading config: {error}");
+            return WsResult::ConfigReadError {
+                message: error.to_string(),
+            };
+        }
+    };
+    let impulses = match config::validate_config(&mut conf, path) {
+        Ok(impulses) => impulses,
+        Err(error) => {
+            debug!("Error validating config: {error}");
+            return WsResult::ConfigValidationError {
+                message: error.to_string(),
+            };
+        }
+    };
+    match shared_data
+        .command_sender
+        .try_send(ControllerMessage::ConfigChanged(Box::new(conf), impulses))
+    {
+        Ok(()) => WsResult::Ok,
+        Err(TrySendError::Full(_)) => {
+            debug!("Error sending new config, too many requests");
+            WsResult::RateLimitExceededError
+        }
+        Err(TrySendError::Disconnected(_)) => {
+            debug!("Error sending new config, channel was disconnected");
+            WsResult::ShutdownInProgressError
+        }
+    }
+}
 
 pub(crate) fn validate_vu_subscription(config: VuSubscription) -> Result<VuSubscription, WsResult> {
     validate_vu_time_constant("attack", config.attack)?;
