@@ -24,8 +24,8 @@ import numpy as np
 import pytest
 
 from .loopback import (
-    ALSA_FORMAT, PLAYBACK, PLAYBACK_CABLE, RECORD, STALL_PLAYBACK, STALL_RECORD, DummyClock,
-    decode, encode, set_rate_shift, stall_card_present, wait_for_pcm_state,
+    ALSA_FORMAT, PLAYBACK, PLAYBACK_CABLE, RECORD, STALL_CARD, STALL_PLAYBACK, STALL_RECORD,
+    DummyClock, decode, encode, pcm_state, stall_card_present, wait_for_pcm_state,
 )
 
 pytestmark = pytest.mark.alsa
@@ -92,7 +92,7 @@ def start_recorder(frames, path, device):
     )
 
 
-def play_counter(spawn_cdsp, tmp_path, playback, record, restart=False):
+def play_counter(start_cdsp, tmp_path, playback, record, restart=False):
     # The system-timer loopback can clear part of its final capture transfer on drain.
     # Let the restart test drain on silence. The EOF test ends on the last counter value.
     values = write_counter(tmp_path / "counter.raw", CHUNKSIZE if restart else 0)
@@ -101,16 +101,20 @@ def play_counter(spawn_cdsp, tmp_path, playback, record, restart=False):
     try:
         # Give arecord the time to open the cable and lock its format.
         time.sleep(0.5)
-        process, _ = spawn_cdsp(config=config(tmp_path, tmp_path / "counter.raw", playback))
+        cdsp = start_cdsp(
+            config=config(tmp_path, tmp_path / "counter.raw", playback),
+            extra_args=["--wait"],
+            wait_for_running=False,
+        )
         if restart:
             time.sleep(1.0)
-            os.kill(process.pid, signal.SIGSTOP)
+            os.kill(cdsp.pid, signal.SIGSTOP)
             try:
                 time.sleep(GAP)
             finally:
                 # A process left stopped would hang the teardown.
-                os.kill(process.pid, signal.SIGCONT)
-        assert process.wait(timeout=10) == EXIT_OK
+                os.kill(cdsp.pid, signal.SIGCONT)
+        assert cdsp.poll_until_true("GetStopReason", lambda reason: reason != "None") == "Done"
         _, errors = recorder.communicate(timeout=RECORD_SECONDS + 10)
     finally:
         if recorder.poll() is None:
@@ -123,31 +127,56 @@ def play_counter(spawn_cdsp, tmp_path, playback, record, restart=False):
     return values, frames[:, 0]
 
 
-def test_all_frames_are_played_at_end_of_stream(spawn_cdsp, tmp_path):
+@pytest.mark.parametrize("playback", [STALL_PLAYBACK, "test_dshare"], ids=["hw", "dshare"])
+def test_all_frames_are_played_at_end_of_stream(start_cdsp, tmp_path, monkeypatch, playback):
     # The Dummy clock advances one whole period at a time, and the file ends on a period.
     if not stall_card_present():
         pytest.skip("needs the loopback card clocked by snd-dummy")
+    if playback == "test_dshare":
+        asound = tmp_path / "asound.conf"
+        asound.write_text(
+            "<confdir:alsa.conf>\n"
+            "pcm.test_dshare {\n"
+            "  type dshare\n"
+            f"  ipc_key {os.getpid()}\n"
+            f'  slave {{ pcm "{STALL_PLAYBACK}" rate {RATE} format {FMT} '
+            f"period_size {PERIOD} buffer_size {4 * CHUNKSIZE} }}\n"
+            "  bindings { 0 0 1 1 }\n}\n"
+        )
+        monkeypatch.setenv("ALSA_CONFIG_PATH", str(asound))
     clock = DummyClock(PERIOD)
     try:
-        values, frames = play_counter(spawn_cdsp, tmp_path, STALL_PLAYBACK, STALL_RECORD)
+        values, frames = play_counter(start_cdsp, tmp_path, playback, STALL_RECORD)
     finally:
         clock.stop()
     np.testing.assert_array_equal(frames[frames != 0], values)
 
 
 def test_drain_finishes_on_a_slow_playback_clock(start_cdsp, tmp_path):
-    # The loopback runs at 40 kHz. Its full 131072-frame buffer takes about half
-    # a second longer to play than the same buffer at the configured 48 kHz.
-    chunksize = 32768
+    if not stall_card_present():
+        pytest.skip("needs the loopback card clocked by snd-dummy")
+    chunksize = 4096
+    period = chunksize // 2
     source = tmp_path / "counter.raw"
     write_counter(source, frames=8 * chunksize)
-    set_rate_shift(PLAYBACK_CABLE, 120000)
-    cdsp = start_cdsp(
-        config=config(tmp_path, source, PLAYBACK, chunksize),
-        extra_args=["--wait"],
-        wait_for_running=False,
-    )
-    reason = cdsp.poll_until_true("GetStopReason", lambda reason: reason != "None")
+    clock = DummyClock(period)
+    try:
+        cdsp = start_cdsp(
+            config=config(tmp_path, source, STALL_PLAYBACK, chunksize),
+            extra_args=["--wait"],
+            wait_for_running=False,
+        )
+        wait_for_pcm_state(0, "p", 0, "DRAINING", card=STALL_CARD)
+        # Each pause fits within the 0.54 s drain timeout. Together they exceed it.
+        for _ in range(2):
+            clock.stop()
+            time.sleep(0.35)
+            assert pcm_state(0, "p", 0, STALL_CARD) == "DRAINING"
+            clock = DummyClock(period)
+            time.sleep(1.5 * period / RATE)
+        reason = cdsp.poll_until_true("GetStopReason", lambda reason: reason != "None")
+    finally:
+        clock.stop()
     assert reason == "Done"
 
 
@@ -170,9 +199,9 @@ def test_a_command_interrupts_a_drain(start_cdsp, tmp_path, command):
         wait_for_pcm_state(0, "p", PLAYBACK_CABLE, "closed", timeout=1.5)
 
 
-def test_no_frames_are_lost_at_a_start_or_a_restart(spawn_cdsp, tmp_path):
+def test_no_frames_are_lost_at_a_start_or_a_restart(start_cdsp, tmp_path):
     """Check the gap made a hole so the test cannot pass without a restart."""
-    values, frames = play_counter(spawn_cdsp, tmp_path, PLAYBACK, RECORD, restart=True)
+    values, frames = play_counter(start_cdsp, tmp_path, PLAYBACK, RECORD, restart=True)
     signal_frames = np.flatnonzero(frames)
     out = frames[signal_frames]
     assert len(out) > 0 and out[0] == 1, "the stream does not start with the first frame"
