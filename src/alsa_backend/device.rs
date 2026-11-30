@@ -49,9 +49,9 @@ use crate::alsa_backend::buffermanager::{
 };
 use crate::alsa_backend::utils::{
     CaptureElements, CaptureParams, CaptureResult, ElemData, FileDescriptors, PlaybackParams,
-    capture_time, ensure_capture_running, find_elem, list_channels_as_text, list_device_names,
-    list_formats_as_text, list_samplerates_as_text, pick_preferred_format, process_events,
-    recover_suspended_pcm, restart_capture_pcm, resume_capture_pcm, state_desc,
+    capture_time, drain_playback, ensure_capture_running, find_elem, list_channels_as_text,
+    list_device_names, list_formats_as_text, list_samplerates_as_text, pick_preferred_format,
+    process_events, recover_suspended_pcm, restart_capture_pcm, resume_capture_pcm, state_desc,
     sync_linked_controls,
 };
 use crate::utils::rate_controller::{LevelReading, RateAdjustReporter};
@@ -738,16 +738,18 @@ fn playback_loop_bytes(
                 }
             }
             Ok(AudioMessage::EndOfStream) => {
-                channels
-                    .status
-                    .send(StatusMessage::PlaybackDone)
-                    .unwrap_or(());
-                // Only drain if the device isn't paused
-                if !pcm_paused {
-                    let drain_res = pcmdevice.drain();
-                    // Draining isn't strictly needed, ignore any error and don't retry
-                    trace!("pcm_drain result {drain_res:?}");
-                }
+                let status = if !pcm_paused
+                    && !device_stalled
+                    && let Err(err) = drain_playback(
+                        pcmdevice,
+                        params.samplerate,
+                        &params.processing_params.playback_drain_cancelled,
+                    ) {
+                    StatusMessage::PlaybackError(err.to_string())
+                } else {
+                    StatusMessage::PlaybackDone
+                };
+                channels.status.send(status).unwrap_or(());
                 break;
             }
             Err(err) => {
@@ -756,10 +758,9 @@ fn playback_loop_bytes(
                     .status
                     .send(StatusMessage::PlaybackError(err.to_string()))
                     .unwrap_or(());
-                // Only drain if the device isn't paused
+                // Only make a best-effort drain after the channel failed.
                 if !pcm_paused {
                     let drain_res = pcmdevice.drain();
-                    // Draining isn't strictly needed, ignore any error and don't retry
                     trace!("pcm_drain result {drain_res:?}");
                 }
                 break;

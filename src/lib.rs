@@ -347,7 +347,7 @@ pub(crate) fn update_playback_signal_status(
     }
 }
 
-/// Lock-free shared state for volume, mute, and load metrics, accessible from any thread.
+/// Lock-free state shared by the engine and audio threads.
 #[derive(Debug)]
 pub struct ProcessingParameters {
     // Optimization: volumes are actually `f32`s, but by representing their
@@ -360,6 +360,7 @@ pub struct ProcessingParameters {
     resampler_load: AtomicU32,
     pause_count: AtomicU64,
     capture_clock_speed: AtomicU64,
+    pub(crate) playback_drain_cancelled: AtomicBool,
 }
 
 impl ProcessingParameters {
@@ -399,6 +400,7 @@ impl ProcessingParameters {
             resampler_load: AtomicU32::new(0.0f32.to_bits()),
             pause_count: AtomicU64::new(0),
             capture_clock_speed: AtomicU64::new(1.0f64.to_bits()),
+            playback_drain_cancelled: AtomicBool::new(false),
         }
     }
 
