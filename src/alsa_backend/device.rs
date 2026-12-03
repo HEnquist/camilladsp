@@ -988,6 +988,11 @@ fn capture_loop_bytes(
                     rate_adjust = speed.resampler;
                 }
             }
+            Ok(CommandMessage::Slip { frames }) => {
+                if let Some(resampl) = &mut resampler {
+                    resampl.start_slip(frames);
+                }
+            }
             Err(crossbeam_channel::TryRecvError::Empty) => {}
             Err(crossbeam_channel::TryRecvError::Disconnected) => {
                 error!("Command channel was closed");

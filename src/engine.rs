@@ -272,6 +272,10 @@ pub fn run(
                             debug!("SetSpeed message received");
                             pipeline.send_capture_command(CommandMessage::SetSpeed { speed });
                         }
+                        StatusMessage::Slip(frames) => {
+                            debug!("Slip message received, {frames} frames");
+                            pipeline.send_capture_command(CommandMessage::Slip { frames });
+                        }
                         StatusMessage::SetVolume(vol) => {
                             debug!("SetVolume message to  {vol} dB received");
                             status_structs.processing.set_target_volume(0, vol);

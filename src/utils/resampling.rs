@@ -22,7 +22,16 @@ pub struct ChunkResampler {
     pub secs_per_chunk: f32,
     pub overloaded_chunks: usize,
     pub processing_params: Arc<ProcessingParameters>,
+    chunksize: usize,
+    /// The relative ratio rate adjust asked for, which a slip is applied on top of.
+    base_ratio: f64,
+    /// Frames still to slip, positive to drop and negative to insert.
+    slip_remaining: i64,
 }
+
+/// How fast a slip moves the stream, as a fraction of the rate.
+/// Kept below the 0.39 % that a `Slip` resampler can do at its worst chunk size.
+const SLIP_RATE: f64 = 0.003;
 
 /// Returns `true` if the resampler configuration supports runtime rate adjustment.
 ///
@@ -151,30 +160,24 @@ pub fn new_resampler(
         partial_len: None,
         active_channels_mask: Some(vec![true; num_channels]),
     };
-    match &resampler_conf {
+    let resampler: Box<dyn Resampler<CamillaFloat>> = match &resampler_conf {
         Some(config::Resampler::AsyncSinc(parameters)) => {
             let sinc_params = new_async_sinc_parameters(parameters);
             debug!(
                 "Creating asynchronous resampler with parameters: {:?}",
                 sinc_params
             );
-            Some(ChunkResampler {
-                resampler: Box::new(
-                    Async::<CamillaFloat>::new_sinc(
-                        samplerate as f64 / capture_samplerate as f64,
-                        1.1,
-                        &sinc_params,
-                        chunksize,
-                        num_channels,
-                        FixedAsync::Output,
-                    )
-                    .unwrap(),
-                ),
-                indexing,
-                secs_per_chunk,
-                overloaded_chunks: 0,
-                processing_params: processing_params.clone(),
-            })
+            Box::new(
+                Async::<CamillaFloat>::new_sinc(
+                    samplerate as f64 / capture_samplerate as f64,
+                    1.1,
+                    &sinc_params,
+                    chunksize,
+                    num_channels,
+                    FixedAsync::Output,
+                )
+                .unwrap(),
+            )
         }
         Some(config::Resampler::AsyncPoly { interpolation }) => {
             let degree = match interpolation {
@@ -183,49 +186,59 @@ pub fn new_resampler(
                 config::AsyncPolyInterpolation::Quintic => PolynomialDegree::Quintic,
                 config::AsyncPolyInterpolation::Septic => PolynomialDegree::Septic,
             };
-            Some(ChunkResampler {
-                resampler: Box::new(
-                    Async::<CamillaFloat>::new_poly(
-                        samplerate as f64 / capture_samplerate as f64,
-                        1.1,
-                        degree,
-                        chunksize,
-                        num_channels,
-                        FixedAsync::Output,
-                    )
-                    .unwrap(),
-                ),
-                indexing,
-                secs_per_chunk,
-                overloaded_chunks: 0,
-                processing_params: processing_params.clone(),
-            })
-        }
-        Some(config::Resampler::Synchronous) => Some(ChunkResampler {
-            resampler: Box::new(
-                Fft::<CamillaFloat>::new(
-                    capture_samplerate,
-                    samplerate,
+            Box::new(
+                Async::<CamillaFloat>::new_poly(
+                    samplerate as f64 / capture_samplerate as f64,
+                    1.1,
+                    degree,
                     chunksize,
                     num_channels,
-                    FixedSync::Output,
+                    FixedAsync::Output,
                 )
                 .unwrap(),
-            ),
-            indexing,
-            secs_per_chunk,
-            overloaded_chunks: 0,
-            processing_params: processing_params.clone(),
-        }),
-        Some(config::Resampler::Slip) => Some(ChunkResampler {
-            resampler: Box::new(
-                Slip::<CamillaFloat>::new(chunksize, num_channels, FixedAsync::Output).unwrap(),
-            ),
-            indexing,
-            secs_per_chunk,
-            overloaded_chunks: 0,
-            processing_params: processing_params.clone(),
-        }),
+            )
+        }
+        Some(config::Resampler::Synchronous) => Box::new(
+            Fft::<CamillaFloat>::new(
+                capture_samplerate,
+                samplerate,
+                chunksize,
+                num_channels,
+                FixedSync::Output,
+            )
+            .unwrap(),
+        ),
+        Some(config::Resampler::Slip) => Box::new(
+            Slip::<CamillaFloat>::new(chunksize, num_channels, FixedAsync::Output).unwrap(),
+        ),
+        None => return None,
+    };
+    Some(ChunkResampler {
+        resampler,
+        indexing,
+        secs_per_chunk,
+        overloaded_chunks: 0,
+        processing_params,
+        chunksize,
+        base_ratio: 1.0,
+        slip_remaining: 0,
+    })
+}
+
+/// The resampler a capture device uses: the configured one, or a `Slip` when there is none
+/// and the capture has a clock of its own.
+///
+/// The `Slip` passes the audio through untouched, except while it slips frames to bring the
+/// playback level to its target after a restart, see [`ChunkResampler::start_slip`].
+/// Without a configured resampler the capture and playback rates are the same, as `Slip`
+/// requires.
+pub fn capture_resampler(
+    configured: &Option<config::Resampler>,
+    has_own_clock: bool,
+) -> Option<config::Resampler> {
+    match configured {
+        Some(resampler) => Some(*resampler),
+        None if has_own_clock => Some(config::Resampler::Slip),
         None => None,
     }
 }
@@ -238,7 +251,7 @@ pub fn new_resampler(
 pub fn max_capture_frames(devices: &config::Devices) -> usize {
     let chunksize = devices.chunksize();
     new_resampler(
-        &devices.resampler,
+        &capture_resampler(&devices.resampler, devices.capture.has_own_clock()),
         devices.capture.channels(),
         devices.samplerate(),
         devices.capture_samplerate(),
@@ -260,15 +273,66 @@ impl ChunkResampler {
         rel_ratio: f64,
         ramp: bool,
     ) -> ResampleResult<()> {
+        self.base_ratio = rel_ratio;
+        self.apply_ratio(ramp)
+    }
+
+    /// Slip the stream by `frames`, positive to drop and negative to insert.
+    ///
+    /// The ratio is moved away from what rate adjust set by [`SLIP_RATE`] until the frames
+    /// taken in and the frames put out differ by `frames`, and is then put back.
+    /// The last chunk of a slip uses a ratio that makes the total come out right.
+    pub fn start_slip(&mut self, frames: i64) {
+        if self.resampler.as_adjustable().is_none() {
+            debug!("A synchronous resampler can not slip, ignoring a slip of {frames} frames.");
+            return;
+        }
+        debug!("Slipping {frames} frames.");
+        self.slip_remaining = frames;
+        if self.apply_ratio(true).is_err() {
+            debug!("The resampler can not slip that fast, ignoring the slip.");
+            self.slip_remaining = 0;
+            self.apply_ratio(true).unwrap_or(());
+        }
+    }
+
+    /// Set the ratio rate adjust asked for, with the slip in progress on top.
+    fn apply_ratio(&mut self, ramp: bool) -> ResampleResult<()> {
+        let chunksize = self.chunksize as f64;
+        let per_chunk = (self.slip_remaining.unsigned_abs() as f64).min(SLIP_RATE * chunksize);
+        // Dropping takes in more frames than it puts out, which is a lower ratio.
+        let factor = match self.slip_remaining.signum() {
+            1 => chunksize / (chunksize + per_chunk),
+            -1 => chunksize / (chunksize - per_chunk),
+            _ => 1.0,
+        };
+        let rel_ratio = self.base_ratio * factor;
         match self.resampler.as_adjustable() {
             Some(adjustable) => adjustable.set_resample_ratio_relative(rel_ratio, ramp),
             None => Ok(()),
         }
     }
 
+    /// Count the frames a chunk slipped, and end the slip when they add up.
+    fn update_slip(&mut self, frames_in: usize, frames_out: usize) {
+        if self.slip_remaining == 0 {
+            return;
+        }
+        let slipped = frames_in as i64 - frames_out as i64;
+        let remaining = self.slip_remaining - slipped;
+        if remaining == 0 || remaining.signum() != self.slip_remaining.signum() {
+            debug!("Slip done, {remaining} frames off.");
+            self.slip_remaining = 0;
+        } else {
+            self.slip_remaining = remaining;
+        }
+        self.apply_ratio(true).unwrap_or(());
+    }
+
     /// Resample `chunk` in place to `chunksize` output frames across `channels` channels.
     pub fn resample_chunk(&mut self, chunk: &mut AudioChunk, chunksize: usize, channels: usize) {
         let start = Instant::now();
+        let frames_in = chunk.frames;
         chunk.update_channel_mask(self.indexing.active_channels_mask.as_mut().unwrap());
         let mut new_waves = container_from_stash(channels);
         for wave in &chunk.waveforms {
@@ -303,6 +367,7 @@ impl ChunkResampler {
         chunk.frames = chunksize;
         let old_waves = std::mem::replace(&mut chunk.waveforms, new_waves);
         recycle_container(old_waves);
+        self.update_slip(frames_in, chunksize);
 
         let secs_elapsed = start.elapsed().as_secs_f32();
         let load = 100.0 * secs_elapsed / self.secs_per_chunk;

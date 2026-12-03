@@ -232,6 +232,8 @@ fn capture_loop(params: GeneratorParams, msg_channels: CaptureChannels) {
             Ok(CommandMessage::SetSpeed { .. }) => {
                 warn!("Signal generator does not support rate adjust. Ignoring request.");
             }
+            // The generator has no clock of its own, so it is never asked to slip.
+            Ok(CommandMessage::Slip { .. }) => {}
             Err(crossbeam_channel::TryRecvError::Empty) => {}
             Err(crossbeam_channel::TryRecvError::Disconnected) => {
                 error!("Command channel was closed");

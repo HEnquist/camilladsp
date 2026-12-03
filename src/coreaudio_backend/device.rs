@@ -23,7 +23,9 @@ use crate::utils::capture_command::{CommandOutcome, handle_capture_command, send
 use crate::utils::conversions::{buffer_to_chunk_rawbytes, chunk_to_buffer_rawbytes};
 use crate::utils::countertimer;
 use crate::utils::rate_controller::RateAdjustReporter;
-use crate::utils::resampling::{ChunkResampler, new_resampler, resampler_is_async};
+use crate::utils::resampling::{
+    ChunkResampler, capture_resampler, new_resampler, resampler_is_async,
+};
 use crate::utils::ringbuffer::{
     BacklogTrimmer, RingBufferFeeder, append_from_ringbuffer, on_playback_restart, priming_frames,
 };
@@ -788,8 +790,9 @@ impl PlaybackDevice for CoreaudioPlaybackDevice {
                     let nbr_bytes = data.buffer.len();
                     data.buffer.copy_from_slice(&sample_queue.make_contiguous()[..nbr_bytes]);
                     sample_queue.drain(..nbr_bytes);
+                    // Counted in bytes, since a chunk the backlog trimmer has cut is short.
                     let curr_buffer_fill =
-                        sample_queue.len() / blockalign + rx_dev.len() * chunksize;
+                        (sample_queue.len() + device_consumer.occupied_len()) / blockalign;
                     if let Some(mut estimator) = buffer_fill_clone.try_lock() {
                         estimator.add(curr_buffer_fill)
                     }
@@ -897,14 +900,22 @@ impl PlaybackDevice for CoreaudioPlaybackDevice {
                                 Some(countertimer::BufferEstimate::Level(frames)) => Some(frames + queued_frames),
                                 _ => None,
                             };
-                            if backlog_trimmer.drop_chunk(level) {
+                            let chunk_frames = chunk.valid_frames;
+                            let drop_frames = backlog_trimmer.frames_to_drop(level, chunk_frames);
+                            if drop_frames > 0 {
                                 // The levels measured with the backlog in place would push
                                 // rate adjust the wrong way.
                                 rate_reporter.interrupt();
-                                continue;
-                            }
-                            if let Some(speed) = rate_reporter.update_from_estimate(estimate, queued_frames, latency, &playback_status) {
+                                if drop_frames >= chunk_frames {
+                                    continue;
+                                }
+                            } else if let Some(speed) = rate_reporter.update_from_estimate(estimate, queued_frames, latency, &playback_status) {
                                 status_channel.send(StatusMessage::SetSpeed(speed)).unwrap_or(());
+                            }
+                            if let Some(frames) = backlog_trimmer.take_slip() {
+                                // The level moves while the capture side slips.
+                                rate_reporter.interrupt();
+                                status_channel.send(StatusMessage::Slip(frames)).unwrap_or(());
                             }
                             chunk.update_stats(&mut chunk_stats);
                             crate::push_playback_audio_buffer(&playback_status, &chunk);
@@ -922,10 +933,11 @@ impl PlaybackDevice for CoreaudioPlaybackDevice {
                                 &clipped_counter,
                             );
                             let bytes_to_write = conversion_result.0;
-                            if !feeder.push(&mut device_producer, &buf[0..bytes_to_write]) {
+                            let skip_bytes = (blockalign * drop_frames).min(bytes_to_write);
+                            if !feeder.push(&mut device_producer, &buf[skip_bytes..bytes_to_write]) {
                                 continue;
                             }
-                            match tx_dev.send(PlaybackDeviceMessage::Data(bytes_to_write)) {
+                            match tx_dev.send(PlaybackDeviceMessage::Data(bytes_to_write - skip_bytes)) {
                                 Ok(_) => {}
                                 Err(err) => {
                                     error!("Playback device channel error: {err}.");
@@ -1015,7 +1027,7 @@ impl CaptureDevice for CoreaudioCaptureDevice {
             .name("CoreaudioCapture".to_string())
             .spawn(move || {
                 let mut resampler = new_resampler(
-                        &resampler_config,
+                        &capture_resampler(&resampler_config, true),
                         channels,
                         samplerate,
                         capture_samplerate,
@@ -1147,9 +1159,9 @@ impl CaptureDevice for CoreaudioCaptureDevice {
                     let pitch = get_pitch(device_id).unwrap_or(1.0);
                     debug!("Capture pitch is {pitch} at start.");
                     processing_params.set_capture_clock_speed(pitch);
-                    if samplerate == capture_samplerate && resampler.is_some() {
+                    if samplerate == capture_samplerate && resampler_config.is_some() {
                         warn!("Needless 1:1 sample rate conversion active. Not needed since capture device supports rate adjust.");
-                    } else if async_src && resampler.is_some() {
+                    } else if async_src && resampler_config.is_some() {
                         warn!("Async resampler not needed since capture device supports rate adjust. Consider switching to Sync type to save CPU time.");
                     }
                 }

@@ -29,6 +29,12 @@ const BACKLOG_WINDOW: Duration = Duration::from_millis(500);
 /// The shortest time after a restart that [`BacklogTrimmer`] watches the level, in chunks.
 const BACKLOG_WINDOW_CHUNKS: f64 = 4.0;
 
+/// The shortest time the level is averaged after the trim window, before the slip is decided.
+const SETTLE_SPAN: Duration = Duration::from_millis(100);
+
+/// The shortest time the level is averaged after the trim window, in chunks.
+const SETTLE_SPAN_CHUNKS: f64 = 8.0;
+
 /// Pushes whole playback chunks into a device ring buffer.
 ///
 /// When the ring buffer is full it waits for the device to drain it, half a chunk duration at a
@@ -101,6 +107,17 @@ pub struct BacklogTrimmer {
     window: Duration,
     restarted_at: Option<Instant>,
     dropped_frames: usize,
+    partial_done: bool,
+    settle_span: Duration,
+    settle: Option<Settle>,
+    slip: Option<i64>,
+}
+
+/// The levels averaged after the trim window, see [`BacklogTrimmer::frames_to_drop`].
+struct Settle {
+    started: Instant,
+    sum: f64,
+    count: usize,
 }
 
 impl BacklogTrimmer {
@@ -109,6 +126,9 @@ impl BacklogTrimmer {
         let window =
             Duration::from_secs_f64(BACKLOG_WINDOW_CHUNKS * chunksize as f64 / samplerate as f64)
                 .max(BACKLOG_WINDOW);
+        let settle_span =
+            Duration::from_secs_f64(SETTLE_SPAN_CHUNKS * chunksize as f64 / samplerate as f64)
+                .max(SETTLE_SPAN);
         BacklogTrimmer {
             enabled,
             target_level,
@@ -116,6 +136,10 @@ impl BacklogTrimmer {
             window,
             restarted_at: None,
             dropped_frames: 0,
+            partial_done: false,
+            settle_span,
+            settle: None,
+            slip: None,
         }
     }
 
@@ -123,6 +147,9 @@ impl BacklogTrimmer {
     pub fn restarted(&mut self) {
         if self.enabled {
             self.restarted_at = Some(Instant::now());
+            self.partial_done = false;
+            self.settle = None;
+            self.slip = None;
         }
     }
 
@@ -146,6 +173,79 @@ impl BacklogTrimmer {
         }
         self.finish();
         false
+    }
+
+    /// Like [`drop_chunk`](Self::drop_chunk), but gets the level close to the target and then
+    /// leaves the rest to a slip of the capture side.
+    ///
+    /// While the level is a whole chunk or more above the target, whole chunks are dropped.
+    /// Below that, the part of one chunk that is above the target is dropped, once per restart.
+    /// That single reading is not exact, the level read as a chunk arrives varies with when it
+    /// arrives. After the window, the level is averaged for a short time, and the difference to
+    /// the target is handed out by [`take_slip`](Self::take_slip), for the capture side to
+    /// slip away smoothly.
+    ///
+    /// Returns the number of frames to drop from the start of the chunk of `chunk_frames`.
+    pub fn frames_to_drop(&mut self, level: Option<usize>, chunk_frames: usize) -> usize {
+        let Some(restarted_at) = self.restarted_at else {
+            self.measure(level);
+            return 0;
+        };
+        if restarted_at.elapsed() > self.window {
+            self.restarted_at = None;
+            self.finish();
+            self.settle = Some(Settle {
+                started: Instant::now(),
+                sum: 0.0,
+                count: 0,
+            });
+            self.measure(level);
+            return 0;
+        }
+        let Some(level) = level else {
+            return 0;
+        };
+        let excess = level.saturating_sub(self.target_level);
+        let frames = if excess >= chunk_frames {
+            chunk_frames
+        } else if excess > 0 && !self.partial_done {
+            self.partial_done = true;
+            excess
+        } else {
+            0
+        };
+        self.dropped_frames += frames;
+        frames
+    }
+
+    /// Add a level to the average after the window, and hand out the slip when it is done.
+    fn measure(&mut self, level: Option<usize>) {
+        let Some(settle) = &mut self.settle else {
+            return;
+        };
+        if let Some(level) = level {
+            settle.sum += level as f64;
+            settle.count += 1;
+        }
+        if settle.started.elapsed() < self.settle_span || settle.count == 0 {
+            return;
+        }
+        let average = settle.sum / settle.count as f64;
+        let slip = (average - self.target_level as f64).round() as i64;
+        debug!(
+            "Average playback level {average:.1} after a restart, target {}, slip {slip} frames.",
+            self.target_level
+        );
+        self.settle = None;
+        if slip != 0 {
+            self.slip = Some(slip);
+        }
+    }
+
+    /// The frames the capture side should slip, positive to drop and negative to insert.
+    /// Handed out once, after the average level after a restart is known.
+    pub fn take_slip(&mut self) -> Option<i64> {
+        self.slip.take()
     }
 
     fn finish(&mut self) {

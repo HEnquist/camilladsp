@@ -65,9 +65,16 @@ pub fn handle_capture_command(
                     if resampler.set_resample_ratio_relative(speed, true).is_err() {
                         debug!("Failed to set resampling speed to {speed}.");
                     }
-                } else {
+                } else if resampler.resampler.as_adjustable().is_none() {
                     warn!("Requested rate adjust of synchronous resampler. Ignoring request.");
                 }
+            }
+            CommandOutcome::Continue
+        }
+        Ok(CommandMessage::Slip { frames }) => {
+            match resampler {
+                Some(resampler) => resampler.start_slip(frames),
+                None => debug!("Requested a slip of {frames} frames without a resampler."),
             }
             CommandOutcome::Continue
         }

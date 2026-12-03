@@ -805,6 +805,7 @@ fn send_silence(
             // A rate adjust has nothing left to act on once the input has ended, so it
             // is dropped rather than parked.
             Ok(CommandMessage::SetSpeed { .. }) => {}
+            Ok(CommandMessage::Slip { .. }) => {}
             Err(crossbeam_channel::TryRecvError::Empty) => {}
             Err(crossbeam_channel::TryRecvError::Disconnected) => {
                 debug!("Command channel was closed, cutting the extra samples short");

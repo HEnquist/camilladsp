@@ -166,6 +166,9 @@ pub enum StatusMessage {
     CaptureDone,
     /// Request to change the capture speed, for a resampler and for a device clock.
     SetSpeed(RateAdjust),
+    /// Request to slip the capture stream by this many frames, positive to drop
+    /// and negative to insert, to bring the playback level to its target.
+    Slip(i64),
     /// Request to set the master volume (dB).
     SetVolume(f32),
     /// Request to set the master mute state.
@@ -176,6 +179,8 @@ pub enum StatusMessage {
 pub enum CommandMessage {
     /// Change the capture speed, for a resampler and for a device clock.
     SetSpeed { speed: RateAdjust },
+    /// Slip the capture stream by this many frames, positive to drop and negative to insert.
+    Slip { frames: i64 },
     /// Tell the device thread to stop gracefully.
     Exit,
 }
