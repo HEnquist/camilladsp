@@ -1528,6 +1528,8 @@ one produces is well masked by music and normally inaudible.
 Because it only corrects a very small drift, it cannot convert between different sample rates.
 The `samplerate` and `capture_samplerate` must therefore be equal, and rate adjust must be enabled.
 Use it when the capture and playback devices run at the same nominal rate but on separate clocks.
+It is also recommended when they share a clock and the delay is important,
+see [Shared clock and delay](#shared-clock-and-delay).
 
 The `Slip` type takes no additional parameters:
 ```
@@ -1645,7 +1647,23 @@ The two ways of applying the correction use different controllers.
   stable delay, lower underrun risk.
 - **Independent clocks + rate adjust disabled:** buffer level drifts over time;
   underruns or growing delay are likely.
-- **Shared hardware clock:** rate adjust is normally unnecessary.
+- **Shared hardware clock:** there is no drift to correct,
+  but the delay can change when playback starts or restarts, see below.
+
+#### Shared clock and delay
+When the capture and playback devices share a clock, for example when they are the same device,
+there is no drift, and the buffer level stays where playback started.
+When playback starts, or restarts after an underrun, data that was held up on its way
+to the playback device arrives on top of the restarted playback.
+CamillaDSP drops this backlog, but only in whole chunks,
+so the buffer level can end up as much as one chunk above `target_level`.
+Without rate adjust it stays there until the next restart, and the delay is higher by up to one chunk.
+
+For any setup with a shared clock where the delay is important,
+use the [`Slip`](#slip-rate-adjust-for-independent-clocks-at-the-same-nominal-rate) resampler
+and enable rate adjust.
+Rate adjust then removes the extra delay gradually.
+With a shared clock the speed stays very close to nominal, so `Slip` only rarely needs to slip a frame.
 
 
 ## Mixers
