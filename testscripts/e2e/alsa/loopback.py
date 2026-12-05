@@ -127,10 +127,10 @@ def hw_ptr(device, stream, subdevice, card=CARD):
     return int(match.group(1)) if match else None
 
 
-def wait_for_pcm_state(device, stream, subdevice, state, timeout=5.0):
+def wait_for_pcm_state(device, stream, subdevice, state, timeout=5.0, card=CARD):
     deadline = time.monotonic() + timeout
     while True:
-        current = pcm_state(device, stream, subdevice)
+        current = pcm_state(device, stream, subdevice, card)
         if current == state:
             return
         if time.monotonic() > deadline:

@@ -15,7 +15,7 @@
 // <https://www.gnu.org/licenses/> and <https://www.mozilla.org/MPL/2.0/>.
 
 use std::{
-    sync::{Arc, Barrier},
+    sync::{Arc, Barrier, atomic::Ordering},
     thread,
 };
 
@@ -24,8 +24,8 @@ use parking_lot::RwLock;
 use crate::filters::fftconv::{ConvCoeffCache, ImpulseCache};
 use crate::utils::{rt_channel, stash};
 use crate::{
-    ChannelMask, CommandMessage, ProcessingState, Res, StatusMessage, StatusStructs, audiodevice,
-    config, processing,
+    ChannelMask, CommandMessage, ProcessingParameters, ProcessingState, Res, StatusMessage,
+    StatusStructs, audiodevice, config, processing,
 };
 
 /// Supervisory handles for the running capture/processing/playback threads.
@@ -42,6 +42,7 @@ pub struct EnginePipeline {
     cap_ready: bool,
     /// Set to Inactive by `stop`, once both device threads are gone.
     capture_status: Arc<RwLock<crate::CaptureStatus>>,
+    processing_params: Arc<ProcessingParameters>,
 }
 
 impl EnginePipeline {
@@ -68,6 +69,9 @@ impl EnginePipeline {
     /// recorded why the session stopped. Inactive means both devices are
     /// released and the stop reason is in place.
     pub fn stop(self, is_starting: bool) {
+        self.processing_params
+            .playback_drain_cancelled
+            .store(true, Ordering::Relaxed);
         if self.tx_command_cap.send(CommandMessage::Exit).is_err() {
             debug!("Capture thread has already exited");
         }
@@ -144,6 +148,10 @@ pub fn start_pipeline(
     let barrier = Arc::new(Barrier::new(4));
     // A capture device with a clock control replaces this with the speed it finds.
     status_structs.processing.set_capture_clock_speed(1.0);
+    status_structs
+        .processing
+        .playback_drain_cancelled
+        .store(false, Ordering::Relaxed);
 
     // Processing thread
     processing::run_processing(
@@ -197,6 +205,7 @@ pub fn start_pipeline(
         pb_ready: false,
         cap_ready: false,
         capture_status: status_structs.capture.clone(),
+        processing_params: status_structs.processing.clone(),
     };
     (pipeline, rx_status)
 }
