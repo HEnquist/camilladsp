@@ -2226,6 +2226,13 @@ The available types are:
 
   Defined by frequency, `freq` and filter `order`.
 
+* BesselHighpass & BesselLowpass
+
+  Defined by frequency, `freq` and filter `order`.
+  The `freq` is the -3 dB point. The Bessel filters have maximally flat group delay.
+
+  Note, the order must be between 1 and 8.
+
 * LinkwitzRileyHighpass & LinkwitzRileyLowpass
 
   Defined by frequency, `freq` and filter `order`.

@@ -39,6 +39,50 @@ pub fn npeq_sections(bands: &[config::PeqBand]) -> Vec<config::BiquadParameters>
         .collect()
 }
 
+/// Frequency factors and Q values of the sections of Bessel filters of order 1 to 8.
+/// A lowpass section has its f0 at `freq` times the factor, so that the -3 dB point of
+/// the cascade lands at `freq`. A highpass section uses `freq` divided by the factor.
+/// A section without Q is first order, which odd orders have one of.
+pub const BESSEL_SECTIONS: [&[(f64, Option<f64>)]; 8] = [
+    &[(1.0, None)],
+    &[(1.27201964951, Some(0.57735026919))],
+    &[(1.32267579991, None), (1.44761713315, Some(0.691046625825))],
+    &[
+        (1.60335751622, Some(0.805538281842)),
+        (1.43017155999, Some(0.521934581669)),
+    ],
+    &[
+        (1.50231627145, None),
+        (1.75537777664, Some(0.916477373948)),
+        (1.5563471223, Some(0.563535620851)),
+    ],
+    &[
+        (1.9047076123, Some(1.02331395383)),
+        (1.68916826762, Some(0.611194546878)),
+        (1.60391912877, Some(0.510317824749)),
+    ],
+    &[
+        (1.68436817927, None),
+        (2.04949090027, Some(1.12625754198)),
+        (1.82241747886, Some(0.660821389297)),
+        (1.71635604487, Some(0.5323556979)),
+    ],
+    &[
+        (2.18872623053, Some(1.22566942541)),
+        (1.95319575902, Some(0.710852074442)),
+        (1.8320926012, Some(0.559609164796)),
+        (1.77846591177, Some(0.505991069397)),
+    ],
+];
+
+/// The largest frequency factor of a Bessel filter of order 1 to 8. A lowpass has sections
+/// with f0 up to `freq` times this, which has to stay below the Nyquist limit.
+fn bessel_max_factor(order: usize) -> f64 {
+    BESSEL_SECTIONS[order - 1]
+        .iter()
+        .fold(1.0, |max, &(factor, _)| f64::max(max, factor))
+}
+
 /// Check a crossover frequency against zero and the Nyquist limit.
 fn check_freq(issues: &mut Issues, freq: f64, maxfreq: f64) {
     if freq <= 0.0 {
@@ -73,6 +117,23 @@ pub fn validate_config(
                 issues.invalid(
                     issue_path!["order"],
                     "Butterworth order must be larger than zero",
+                );
+            }
+        }
+        config::BiquadComboParameters::BesselHighpass { freq, order }
+        | config::BiquadComboParameters::BesselLowpass { freq, order } => {
+            check_freq(&mut issues, freq.get(), maxfreq);
+            if !(1..=8).contains(order) {
+                issues.invalid(issue_path!["order"], "Bessel order must be between 1 and 8");
+            } else if matches!(conf, config::BiquadComboParameters::BesselLowpass { .. })
+                && freq.get() > 0.0
+                && freq.get() < maxfreq
+                && freq.get() * bessel_max_factor(*order) >= maxfreq
+            {
+                issues.invalid(
+                    issue_path!["freq"],
+                    "Frequency times the Bessel factor must be < samplerate/2, \
+                     use a lower frequency or order",
                 );
             }
         }

@@ -193,7 +193,7 @@ filters:
       freq_target: 25
       q_target: 0.7
 
-  # Biquad combo filters: Butterworth HP and LP / Linkwitz-Riley HP and LP / 5-Point parametric Equalizer
+  # Biquad combo filters: Butterworth HP and LP / Bessel HP and LP / Linkwitz-Riley HP and LP / 5-Point parametric Equalizer
 
   Butterworth_highpass:
     type: BiquadCombo
@@ -206,6 +206,20 @@ filters:
     type: BiquadCombo
     parameters:
       type: ButterworthLowpass
+      freq: 1000
+      order: 4
+
+  Bessel_highpass:
+    type: BiquadCombo
+    parameters:
+      type: BesselHighpass
+      freq: 1000
+      order: 4
+
+  Bessel_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: BesselLowpass
       freq: 1000
       order: 4
 

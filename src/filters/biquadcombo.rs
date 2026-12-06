@@ -24,7 +24,9 @@ use crate::CamillaFloat;
 use crate::config::finite;
 
 /// The NPointPeq expansion and parameter validation live in `camilladsp-schema`.
-pub use camilladsp_schema::filters::biquadcombo::{npeq_sections, validate_config};
+pub use camilladsp_schema::filters::biquadcombo::{
+    BESSEL_SECTIONS, npeq_sections, validate_config,
+};
 
 /// A biquad combo is a cascade, so it has no runtime form of its own. It is
 /// expanded into stages at build time and compiled into the cascade of the
@@ -83,6 +85,37 @@ fn make_lowpass(fs: usize, freq: f64, qvalues: Vec<f64>) -> Vec<biquad::Biquad> 
         filters.push(filt);
     }
     filters
+}
+
+/// The biquads of a Bessel filter. The order is checked by `validate_config`.
+fn bessel_sections(freq: f64, order: usize, highpass: bool) -> Vec<config::BiquadParameters> {
+    BESSEL_SECTIONS[order - 1]
+        .iter()
+        .map(|&(factor, q)| {
+            let freq = finite!(if highpass {
+                freq / factor
+            } else {
+                freq * factor
+            });
+            let q = q.map(|q| finite!(q));
+            match (highpass, q) {
+                (true, Some(q)) => config::BiquadParameters::Highpass { freq, q },
+                (true, None) => config::BiquadParameters::HighpassFO { freq },
+                (false, Some(q)) => config::BiquadParameters::Lowpass { freq, q },
+                (false, None) => config::BiquadParameters::LowpassFO { freq },
+            }
+        })
+        .collect()
+}
+
+fn make_bessel(fs: usize, freq: f64, order: usize, highpass: bool) -> Vec<biquad::Biquad> {
+    bessel_sections(freq, order, highpass)
+        .into_iter()
+        .map(|params| {
+            let coeffs = biquad::BiquadCoefficients::from_config(fs, params);
+            biquad::Biquad::new("", fs, coeffs)
+        })
+        .collect()
 }
 
 fn linkwitzriley_q(order: usize) -> Vec<f64> {
@@ -188,6 +221,12 @@ pub fn stages(samplerate: usize, parameters: config::BiquadComboParameters) -> V
         config::BiquadComboParameters::ButterworthLowpass { order, freq } => {
             let qvalues = butterworth_q(order);
             make_lowpass(samplerate, freq.get(), qvalues)
+        }
+        config::BiquadComboParameters::BesselHighpass { order, freq } => {
+            make_bessel(samplerate, freq.get(), order, true)
+        }
+        config::BiquadComboParameters::BesselLowpass { order, freq } => {
+            make_bessel(samplerate, freq.get(), order, false)
         }
         config::BiquadComboParameters::Tilt { gain } => make_tilt(samplerate, gain.get()),
         config::BiquadComboParameters::NPointPeq { bands } => make_npeq(samplerate, &bands),
@@ -370,6 +409,124 @@ mod tests {
             order: 2,
         };
         assert!(biquadcombo::validate_config(fs, &badconf4).is_err());
+    }
+
+    #[test]
+    fn check_bessel() {
+        let fs = 48000;
+        for order in 1..=8 {
+            let okconf = config::BiquadComboParameters::BesselLowpass {
+                freq: finite!(1000.0),
+                order,
+            };
+            assert!(biquadcombo::validate_config(fs, &okconf).is_ok());
+        }
+        for order in [0, 9, 16] {
+            let badconf = config::BiquadComboParameters::BesselHighpass {
+                freq: finite!(1000.0),
+                order,
+            };
+            assert!(biquadcombo::validate_config(fs, &badconf).is_err());
+        }
+        let badconf2 = config::BiquadComboParameters::BesselLowpass {
+            freq: finite!(0.0),
+            order: 4,
+        };
+        assert!(biquadcombo::validate_config(fs, &badconf2).is_err());
+        let badconf3 = config::BiquadComboParameters::BesselLowpass {
+            freq: finite!(25000.0),
+            order: 4,
+        };
+        assert!(biquadcombo::validate_config(fs, &badconf3).is_err());
+    }
+
+    #[test]
+    fn check_bessel_lowpass_nyquist() {
+        // The sections of a lowpass have f0 above freq, up to 2.19 times for order 8.
+        let fs = 48000;
+        let lowpass = |freq, order| config::BiquadComboParameters::BesselLowpass {
+            freq: finite!(freq),
+            order,
+        };
+        let highpass = |freq, order| config::BiquadComboParameters::BesselHighpass {
+            freq: finite!(freq),
+            order,
+        };
+        assert!(biquadcombo::validate_config(fs, &lowpass(11000.0, 8)).is_err());
+        assert!(biquadcombo::validate_config(fs, &lowpass(19000.0, 2)).is_err());
+        assert!(biquadcombo::validate_config(fs, &lowpass(10000.0, 8)).is_ok());
+        assert!(biquadcombo::validate_config(fs, &lowpass(18000.0, 2)).is_ok());
+        assert!(biquadcombo::validate_config(fs, &lowpass(23000.0, 1)).is_ok());
+        assert!(biquadcombo::validate_config(fs, &highpass(11000.0, 8)).is_ok());
+        assert!(biquadcombo::validate_config(fs, &highpass(19000.0, 2)).is_ok());
+    }
+
+    #[test]
+    fn make_bessel_2() {
+        // The f0 of the biquad is 1.272 times freq for a lowpass, with Q = 0.577.
+        let sections = biquadcombo::bessel_sections(1000.0, 2, false);
+        assert_eq!(sections.len(), 1);
+        match sections[0] {
+            config::BiquadParameters::Lowpass { freq, q } => {
+                assert!(is_close(freq.get(), 1272.0, 0.1));
+                assert!(is_close(q.get(), 0.577, 0.001));
+            }
+            _ => panic!("Expected a Lowpass"),
+        }
+    }
+
+    #[test]
+    fn make_bessel_sections() {
+        // One section per two orders, and a first order section for odd orders only.
+        for order in 1..=8 {
+            for highpass in [false, true] {
+                let sections = biquadcombo::bessel_sections(1000.0, order, highpass);
+                assert_eq!(sections.len(), order.div_ceil(2));
+                let first_order = sections
+                    .iter()
+                    .filter(|s| {
+                        matches!(
+                            s,
+                            config::BiquadParameters::LowpassFO { .. }
+                                | config::BiquadParameters::HighpassFO { .. }
+                        )
+                    })
+                    .count();
+                assert_eq!(first_order, order % 2);
+                for section in sections {
+                    assert!(biquad::BiquadCoefficients::from_config(48000, section).is_stable());
+                }
+            }
+        }
+    }
+
+    /// Gain in dB of a cascade of biquads at a frequency.
+    fn cascade_gain(sections: &[config::BiquadParameters], f: f64, fs: usize) -> f64 {
+        let z = (num_complex::Complex::i() * 2.0 * std::f64::consts::PI * f / (fs as f64)).exp();
+        let magn: f64 = sections
+            .iter()
+            .map(|params| {
+                let c = biquad::BiquadCoefficients::from_config(fs, params.clone());
+                ((c.b0 + c.b1 / z + c.b2 / (z * z)) / (1.0 + c.a1 / z + c.a2 / (z * z))).norm()
+            })
+            .product();
+        20.0 * magn.log10()
+    }
+
+    #[test]
+    fn bessel_is_3db_down_at_freq() {
+        let fs = 48000;
+        for order in [1, 2, 3, 4, 5, 6, 7, 8] {
+            for freq in [200.0, 1000.0, 2000.0] {
+                let lp = biquadcombo::bessel_sections(freq, order, false);
+                let hp = biquadcombo::bessel_sections(freq, order, true);
+                assert!(is_close(cascade_gain(&lp, freq, fs), -3.01, 0.1));
+                assert!(is_close(cascade_gain(&hp, freq, fs), -3.01, 0.1));
+                // Flat in the passband.
+                assert!(is_close(cascade_gain(&lp, freq / 20.0, fs), 0.0, 0.1));
+                assert!(is_close(cascade_gain(&hp, freq * 6.0, fs), 0.0, 0.5));
+            }
+        }
     }
 
     fn band(freq: f64, gain: f64) -> config::PeqBand {
