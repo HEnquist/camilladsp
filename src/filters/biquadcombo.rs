@@ -86,29 +86,71 @@ fn make_lowpass(fs: usize, freq: f64, qvalues: Vec<f64>) -> Vec<biquad::Biquad> 
     filters
 }
 
+/// Sum of two numbers, and the rounding error of that sum.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let z = s - a;
+    (s, (a - (s - z)) + (b - z))
+}
+
+/// Product of two numbers, and the rounding error of that product.
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+/// Value of a polynomial with real coefficients at a complex point, by Horner's scheme with
+/// the rounding errors carried along. The result is about as accurate as if it was computed
+/// with twice the precision, which the poles of the higher orders need. Each coefficient is
+/// given as a rounded part and a remainder, lowest power first.
+fn compensated_horner(coeffs: &[(f64, f64)], s: Complex<f64>) -> Complex<f64> {
+    let (top, top_rest) = coeffs[coeffs.len() - 1];
+    let mut value = Complex::new(top, 0.0);
+    let mut error = Complex::new(top_rest, 0.0);
+    for &(a, a_rest) in coeffs.iter().rev().skip(1) {
+        let (p1, e1) = two_prod(value.re, s.re);
+        let (p2, e2) = two_prod(value.im, s.im);
+        let (p3, e3) = two_prod(value.re, s.im);
+        let (p4, e4) = two_prod(value.im, s.re);
+        let (re, f1) = two_sum(p1, -p2);
+        let (im, f2) = two_sum(p3, p4);
+        let (re, g1) = two_sum(re, a);
+        error = error * s + Complex::new(e1 - e2 + f1 + g1 + a_rest, e3 + e4 + f2);
+        value = Complex::new(re, im);
+    }
+    value + error
+}
+
 /// Frequency factor and Q of each section of a Bessel lowpass, normalized to -3 dB at 1.
-/// A section without Q is first order, which odd orders have one of.
+/// Odd orders get one first order section, which has no Q.
 ///
 /// The poles are the roots of the reverse Bessel polynomial, found with Durand-Kerner
 /// iteration. Each pair of complex poles makes one section, and the real pole of an odd
 /// order makes the first order section.
 fn bessel_prototype(order: usize) -> Vec<(f64, Option<f64>)> {
+    if order == 0 {
+        return Vec::new();
+    }
     // Coefficients of the reverse Bessel polynomial, a_k = (2n-k)! / (2^(n-k) k! (n-k)!).
     // Each one is found from the next, starting with a_n = 1, to avoid large factorials.
-    let mut coeffs = vec![1.0; order + 1];
+    // They are integers that outgrow f64 above order 15, so they are found exactly and
+    // stored as a rounded part and the remainder.
+    let mut exact = vec![1u128; order + 1];
     for k in (0..order).rev() {
-        coeffs[k] = coeffs[k + 1] * ((2 * order - k) * (k + 1)) as f64 / (2 * (order - k)) as f64;
+        exact[k] = exact[k + 1] * ((2 * order - k) * (k + 1)) as u128 / (2 * (order - k)) as u128;
     }
-    let eval = |s: Complex<f64>| {
-        coeffs
-            .iter()
-            .rev()
-            .fold(Complex::new(0.0, 0.0), |acc, a| acc * s + a)
-    };
+    let coeffs: Vec<(f64, f64)> = exact
+        .iter()
+        .map(|&a| {
+            let hi = a as f64;
+            (hi, (a as i128 - hi as i128) as f64)
+        })
+        .collect();
+    let eval = |s: Complex<f64>| compensated_horner(&coeffs, s);
 
     // The geometric mean of the pole magnitudes is a_0^(1/n). Start with the poles spread
     // evenly over the left half of a circle with that radius.
-    let radius = coeffs[0].powf(1.0 / order as f64);
+    let radius = coeffs[0].0.powf(1.0 / order as f64);
     let mut poles: Vec<Complex<f64>> = (0..order)
         .map(|k| {
             let angle = std::f64::consts::PI * (0.5 + (k as f64 + 0.5) / order as f64);
@@ -569,6 +611,56 @@ mod tests {
                 assert!(is_close(q.unwrap_or(0.0), exp_q.unwrap_or(0.0), 1e-9));
             }
         }
+    }
+
+    #[test]
+    fn bessel_prototype_order_zero_is_empty() {
+        assert!(biquadcombo::bessel_prototype(0).is_empty());
+    }
+
+    /// Check the sections of an even order against reference values, sorted by falling Q.
+    fn check_bessel_prototype(order: usize, expected: &[(f64, f64)]) {
+        let mut sections = biquadcombo::bessel_prototype(order);
+        sections.sort_by(|a, b| b.1.unwrap_or(f64::MAX).total_cmp(&a.1.unwrap_or(f64::MAX)));
+        assert_eq!(sections.len(), expected.len());
+        for ((factor, q), (exp_factor, exp_q)) in sections.iter().zip(expected.iter()) {
+            assert!(is_close(*factor, *exp_factor, 1e-12));
+            assert!(is_close(q.unwrap(), *exp_q, 1e-12));
+        }
+    }
+
+    #[test]
+    fn bessel_prototype_matches_scipy_order_12() {
+        // From scipy.signal.bessel(12, 1, analog=True, norm='mag', output='zpk'),
+        // as |p| and |p| / (-2 Re p) of each pole above the real axis.
+        let expected = [
+            (2.69298925083803, 1.59465693507182),
+            (2.43912611431521, 0.905947107023594),
+            (2.28431825398641, 0.684008068145234),
+            (2.18496722638741, 0.579367238622549),
+            (2.12472538472723, 0.52593620203799),
+            (2.09613322543839, 0.502755558194361),
+        ];
+        check_bessel_prototype(12, &expected);
+    }
+
+    #[test]
+    fn bessel_prototype_matches_scipy_order_20() {
+        // From scipy.signal.bessel(20, 1, analog=True, norm='mag', output='zpk'),
+        // as |p| and |p| / (-2 Re p) of each pole above the real axis.
+        let expected = [
+            (3.52333123462264, 2.23926560630483),
+            (3.25877569753006, 1.2611712097289),
+            (3.07894353170863, 0.932397290592143),
+            (2.94580437690991, 0.764647795471252),
+            (2.84438322029482, 0.664052533945847),
+            (2.76691063419017, 0.598921815184903),
+            (2.70881508108652, 0.555480465440875),
+            (2.66724443349205, 0.526848538294762),
+            (2.64040479300884, 0.509345941821393),
+            (2.62723324078099, 0.501021591419959),
+        ];
+        check_bessel_prototype(20, &expected);
     }
 
     #[test]
