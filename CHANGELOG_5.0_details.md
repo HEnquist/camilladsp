@@ -280,7 +280,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the short version.
   Playback now waits for the device to play everything before it reports that it is done.
   The wait follows the device clock, so a device that runs slow still gets to finish,
   and it is given up if the device stops playing. A `Stop` or `Exit` command ends it right away.
-  This applies to the Alsa, CoreAudio and PipeWire backends.
+  This applies to the Alsa, CoreAudio, PipeWire, Wasapi and ASIO backends.
   On Alsa, the drain call returned at once since the playback device is opened in non-blocking
   mode. On PipeWire, the stream is now drained with PipeWire's own drain call.
 
