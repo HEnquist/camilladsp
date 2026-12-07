@@ -24,7 +24,8 @@ use crate::utils::conversions::{buffer_to_chunk_rawbytes, chunk_to_buffer_rawbyt
 use crate::utils::countertimer;
 use crate::utils::rate_controller::RateAdjustReporter;
 use crate::utils::ringbuffer::{
-    BacklogTrimmer, RingBufferFeeder, append_from_ringbuffer, on_playback_restart, priming_frames,
+    BacklogTrimmer, PlaybackDrain, RingBufferFeeder, append_from_ringbuffer, on_playback_restart,
+    priming_frames,
 };
 use crate::utils::rt_channel;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError, bounded, unbounded};
@@ -431,6 +432,7 @@ struct PlaybackSync {
     bufferfill: Arc<Mutex<countertimer::DeviceBufferEstimator>>,
     /// Set by the inner thread every time playback starts or restarts.
     restarted: Arc<AtomicBool>,
+    drain: Arc<PlaybackDrain>,
 }
 
 enum PlaybackDeviceMessage {
@@ -473,7 +475,7 @@ fn playback_loop(
 
     let mut waited_millis = 0;
     trace!("Waiting for data to start playback, will time out after one second.");
-    while sync.rx_play.len() < 2 && waited_millis < 1000 {
+    while sync.rx_play.len() < 2 && waited_millis < 1000 && !sync.drain.is_draining() {
         thread::sleep(Duration::from_millis(10));
         waited_millis += 10;
     }
@@ -518,6 +520,15 @@ fn playback_loop(
     let period_frames = device_period_hns as usize * samplerate / 10_000_000;
     let mut waited_for_event = false;
     let mut late_read = false;
+    // At the end of a stream, every pass after the one that wrote the last frames writes as many
+    // frames of silence as the device has taken. The last frames have been played once it has
+    // taken a whole endpoint buffer and then the stream latency. In exclusive event mode the
+    // device holds two buffers, in the other modes at most one, so count two.
+    let stream_latency_frames =
+        audio_client.get_stream_latency()?.max(0) as usize * samplerate / 10_000_000;
+    let drain_tail_frames = 2 * audio_client.get_buffer_size()? as usize + stream_latency_frames;
+    // Frames written since the last frames of an ended stream were written.
+    let mut drained_frames: Option<usize> = None;
     // Fill the endpoint buffer with the first block before starting the stream,
     // so playback begins with real audio (preceded by the target_level silence)
     // instead of an empty buffer. This follows the ordering recommended by Microsoft:
@@ -585,7 +596,8 @@ fn playback_loop(
                     // While prefilling (before the stream is started) a short
                     // fill just gets padded with silence and is not an
                     // interruption, so skip the underrun handling until started.
-                    if started {
+                    // After the end of the stream, running out is not an underrun.
+                    if started && !sync.drain.is_draining() {
                         if running {
                             running = false;
                             warn!("Playback interrupted, no data available.");
@@ -613,6 +625,17 @@ fn playback_loop(
         }
         if let Some(mut estimator) = sync.bufferfill.try_lock() {
             estimator.add(curr_buffer_fill)
+        }
+        if sync.drain.is_draining() {
+            sync.drain.tick();
+            if let Some(frames) = drained_frames.as_mut() {
+                *frames += buffer_free_frame_count as usize;
+                if *frames >= drain_tail_frames {
+                    sync.drain.finish();
+                }
+            } else if sample_queue.is_empty() && sync.rx_play.is_empty() {
+                drained_frames = Some(0);
+            }
         }
         if !started {
             // The buffer now holds the first block, start playback.
@@ -894,6 +917,13 @@ impl PlaybackDevice for WasapiPlaybackDevice {
                 let buffer_fill_clone = buffer_fill.clone();
                 let playback_restarted = Arc::new(AtomicBool::new(false));
                 let playback_restarted_inner = playback_restarted.clone();
+                let drain = PlaybackDrain::new();
+                let drain_inner = drain.clone();
+                // The inner loop runs once per device period, which is far below this.
+                let drain_timeout =
+                    Duration::from_secs_f64(4.0 * chunksize as f64 / samplerate as f64)
+                        + Duration::from_millis(200);
+                let drain_params = processing_params.clone();
                 let mut chunk_stats = ChunkStats {
                     rms: vec![0.0; channels],
                     peak: vec![0.0; channels],
@@ -954,6 +984,7 @@ impl PlaybackDevice for WasapiPlaybackDevice {
                             tx_cb: tx_disconnectreason,
                             bufferfill: buffer_fill_clone,
                             restarted: playback_restarted_inner,
+                            drain: drain_inner,
                         };
                         let result = playback_loop(
                             audio_client,
@@ -1099,6 +1130,9 @@ impl PlaybackDevice for WasapiPlaybackDevice {
                             rate_reporter.interrupt();
                         }
                         Ok(AudioMessage::EndOfStream) => {
+                            // Stopping the stream right away would cut off what it has queued.
+                            drain.end_of_stream();
+                            drain.wait(drain_timeout, &drain_params.playback_drain_cancelled);
                             status_channel
                                 .send(StatusMessage::PlaybackDone)
                                 .unwrap_or(());
