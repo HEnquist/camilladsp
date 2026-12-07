@@ -314,6 +314,18 @@ pub(crate) fn log_asio_latencies(devname: &str) {
     }
 }
 
+/// The playback latency the driver reports, in frames. Zero if the driver can't report it.
+///
+/// Like [`log_asio_latencies`], this must be called after the buffers have been created.
+pub(crate) fn output_latency_frames(devname: &str) -> usize {
+    with_driver(devname, |driver| {
+        driver
+            .latencies()
+            .map_err(|err| ConfigError::new(&format!("getLatencies failed: {err:?}")))
+    })
+    .map_or(0, |latencies| latencies.out.max(0) as usize)
+}
+
 /// Query preferred ASIO buffer size.
 pub(crate) fn get_preferred_buffer_size(devname: &str) -> Result<i32, ConfigError> {
     let sizes = with_driver(devname, |driver| {

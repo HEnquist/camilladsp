@@ -25,7 +25,8 @@ use crate::utils::countertimer;
 use crate::utils::rate_controller::RateAdjustReporter;
 use crate::utils::resampling::{ChunkResampler, new_resampler, resampler_is_async};
 use crate::utils::ringbuffer::{
-    BacklogTrimmer, RingBufferFeeder, append_from_ringbuffer, on_playback_restart, priming_frames,
+    BacklogTrimmer, PlaybackDrain, RingBufferFeeder, append_from_ringbuffer, on_playback_restart,
+    priming_frames,
 };
 use crossbeam_channel::{TryRecvError, TrySendError, bounded};
 use dispatch::Semaphore;
@@ -57,11 +58,13 @@ use libc::pid_t;
 use objc2_audio_toolbox::{kAudioCodecUnknownPropertyError, kAudioUnitProperty_StreamFormat};
 use objc2_core_audio::{
     AudioDeviceID, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize,
-    AudioObjectPropertyAddress, AudioObjectPropertySelector, AudioObjectSetPropertyData,
-    kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyBufferFrameSizeRange,
-    kAudioDevicePropertyClockSource, kAudioDevicePropertyClockSourceNameForIDCFString,
-    kAudioDevicePropertyClockSources, kAudioDevicePropertyIOThreadOSWorkgroup,
-    kAudioDevicePropertyStereoPan, kAudioDevicePropertyStreamConfiguration, kAudioHardwareNoError,
+    AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
+    AudioObjectSetPropertyData, kAudioDevicePropertyBufferFrameSize,
+    kAudioDevicePropertyBufferFrameSizeRange, kAudioDevicePropertyClockSource,
+    kAudioDevicePropertyClockSourceNameForIDCFString, kAudioDevicePropertyClockSources,
+    kAudioDevicePropertyIOThreadOSWorkgroup, kAudioDevicePropertyLatency,
+    kAudioDevicePropertySafetyOffset, kAudioDevicePropertyStereoPan,
+    kAudioDevicePropertyStreamConfiguration, kAudioHardwareNoError,
     kAudioObjectPropertyElementMain, kAudioObjectPropertyElementWildcard,
     kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
     kAudioObjectPropertyScopeOutput,
@@ -526,11 +529,20 @@ fn open_coreaudio_capture(
 fn get_global_property<T>(
     device_id: AudioDeviceID,
     selector: AudioObjectPropertySelector,
+    value: T,
+) -> Result<T, i32> {
+    get_property(device_id, selector, kAudioObjectPropertyScopeGlobal, value)
+}
+
+fn get_property<T>(
+    device_id: AudioDeviceID,
+    selector: AudioObjectPropertySelector,
+    scope: AudioObjectPropertyScope,
     mut value: T,
 ) -> Result<T, i32> {
     let property_address = AudioObjectPropertyAddress {
         mSelector: selector,
-        mScope: kAudioObjectPropertyScopeGlobal,
+        mScope: scope,
         mElement: kAudioObjectPropertyElementMain,
     };
     let data_size = mem::size_of::<T>() as u32;
@@ -627,6 +639,21 @@ fn request_buffer_frame_size(device_id: AudioDeviceID, frames: usize) -> Option<
     }
 }
 
+/// How many frames the device holds between the IO buffer and the output, the latency plus
+/// the safety offset. Zero for a property that can't be read.
+fn output_latency_frames(device_id: AudioDeviceID) -> usize {
+    [
+        kAudioDevicePropertyLatency,
+        kAudioDevicePropertySafetyOffset,
+    ]
+    .into_iter()
+    .map(|selector| {
+        get_property(device_id, selector, kAudioObjectPropertyScopeOutput, 0u32).unwrap_or(0)
+            as usize
+    })
+    .sum()
+}
+
 /// Log the buffer size a device ended up with. When it is larger than the chunk, suggest the
 /// chunk size that matches it. `matching_chunksize` is the buffer size converted to the processing
 /// sample rate.
@@ -702,6 +729,16 @@ impl PlaybackDevice for CoreaudioPlaybackDevice {
                     }
                     None => FALLBACK_CALLBACK_FRAMES,
                 };
+                // At the end of a stream, the callback that writes the last frames is followed
+                // by one that runs while the device plays them, and one after that. Then the
+                // device latency and safety offset have to pass as well.
+                let drain_tail_callbacks =
+                    2 + output_latency_frames(device_id).div_ceil(callback_frames);
+                let drain_timeout = Duration::from_secs_f64(4.0 * callback_frames as f64 / samplerate as f64)
+                    + Duration::from_millis(200);
+                let drain = PlaybackDrain::new();
+                let drain_cb = drain.clone();
+                let drain_params = processing_params.clone();
                 // Published until this thread exits.
                 let _workgroup = get_io_workgroup(device_id)
                     .map(|workgroup| audio_workgroup::publish(workgroup, true));
@@ -739,6 +776,8 @@ impl PlaybackDevice for CoreaudioPlaybackDevice {
                 // Set by the callback every time playback starts or restarts.
                 let playback_restarted = Arc::new(AtomicBool::new(false));
                 let playback_restarted_cb = playback_restarted.clone();
+                // Callbacks since the last frames of an ended stream were written.
+                let mut drained_callbacks = 0;
 
                 let callback_res = audio_unit.set_render_callback(move |args: Args| {
                     let Args {
@@ -773,14 +812,17 @@ impl PlaybackDevice for CoreaudioPlaybackDevice {
                                 append_from_ringbuffer(&mut device_consumer, &mut sample_queue, bytes);
                             }
                             Err(_) => {
-                                if running {
-                                    running = false;
-                                    warn!("Playback interrupted, no data available.");
+                                // After the end of the stream, running out is not an underrun.
+                                if !drain_cb.is_draining() {
+                                    if running {
+                                        running = false;
+                                        warn!("Playback interrupted, no data available.");
+                                    }
+                                    trace!(
+                                        "CoreAudio playback callback: underrun, filled {} bytes of silence.",
+                                        blockalign * num_frames - sample_queue.len()
+                                    );
                                 }
-                                trace!(
-                                    "CoreAudio playback callback: underrun, filled {} bytes of silence.",
-                                    blockalign * num_frames - sample_queue.len()
-                                );
                                 sample_queue.resize(blockalign * num_frames, 0);
                             }
                         }
@@ -788,6 +830,15 @@ impl PlaybackDevice for CoreaudioPlaybackDevice {
                     let nbr_bytes = data.buffer.len();
                     data.buffer.copy_from_slice(&sample_queue.make_contiguous()[..nbr_bytes]);
                     sample_queue.drain(..nbr_bytes);
+                    if drain_cb.is_draining() {
+                        drain_cb.tick();
+                        if sample_queue.is_empty() && rx_dev.is_empty() {
+                            drained_callbacks += 1;
+                            if drained_callbacks > drain_tail_callbacks {
+                                drain_cb.finish();
+                            }
+                        }
+                    }
                     let curr_buffer_fill =
                         sample_queue.len() / blockalign + rx_dev.len() * chunksize;
                     if let Some(mut estimator) = buffer_fill_clone.try_lock() {
@@ -941,6 +992,9 @@ impl PlaybackDevice for CoreaudioPlaybackDevice {
                             rate_reporter.interrupt();
                         }
                         Ok(AudioMessage::EndOfStream) => {
+                            // Stopping the device right away would cut off what it has queued.
+                            drain.end_of_stream();
+                            drain.wait(drain_timeout, &drain_params.playback_drain_cancelled);
                             status_channel
                                 .send(StatusMessage::PlaybackDone)
                                 .unwrap_or(());

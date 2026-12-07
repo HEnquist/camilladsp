@@ -16,8 +16,8 @@
 
 use crate::ToF32;
 use crate::utils::ringbuffer::{
-    BacklogTrimmer, RingBufferFeeder, fill_playback_output_from_ringbuffer, on_playback_restart,
-    priming_frames,
+    BacklogTrimmer, PlaybackDrain, RingBufferFeeder, fill_playback_output_from_ringbuffer,
+    on_playback_restart, priming_frames,
 };
 use crate::utils::rt_priority::{
     demote_current_thread_from_real_time, promote_current_thread_to_real_time,
@@ -47,6 +47,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
+use std::time::Duration;
 
 use crate::CommandMessage;
 use crate::ProcessingParameters;
@@ -399,10 +400,20 @@ impl PlaybackDevice for PipeWirePlaybackDevice {
                 // Set by the callback every time playback starts or restarts.
                 let playback_restarted = Arc::new(AtomicBool::new(false));
                 let playback_restarted_cb = playback_restarted.clone();
+                // At the end of a stream, the callback plays out the ring buffer and then asks
+                // PipeWire to drain the stream, which reports back with the drained event.
+                let drain = PlaybackDrain::new();
+                let drain_cb = drain.clone();
+                let drain_event = drain.clone();
+                let mut drain_requested = false;
                 let _listener = stream
                     .add_local_listener_with_user_data(())
                     .state_changed(move |_, _, old, new| {
                         debug!("PipeWire playback stream state: {:?} -> {:?}", old, new);
+                    })
+                    .drained(move |_, _| {
+                        debug!("PipeWire playback stream drained");
+                        drain_event.finish();
                     })
                     .process(move |stream, _| {
                         // Get buffer from PipeWire
@@ -488,7 +499,9 @@ impl PlaybackDevice for PipeWirePlaybackDevice {
                             &mut out_slice[silence_bytes..callback_bytes],
                         );
 
-                        if bytes_from_rb < callback_bytes - silence_bytes {
+                        // After the end of the stream, running out is not an underrun.
+                        let draining = drain_cb.is_draining();
+                        if bytes_from_rb < callback_bytes - silence_bytes && !draining {
                             if running {
                                 warn!("Playback interrupted, no data available.");
                                 running = false;
@@ -510,6 +523,20 @@ impl PlaybackDevice for PipeWirePlaybackDevice {
                         // Update buffer level estimator
                         if let Some(mut estimator) = buffer_fill_clone.try_lock() {
                             estimator.add(available_bytes / stride + owed_at_start);
+                        }
+
+                        if draining {
+                            drain_cb.tick();
+                            if !drain_requested && consumer.occupied_len() == 0 && silence_owed == 0 {
+                                drain_requested = true;
+                                // Queue the buffer with the last frames before the drain starts.
+                                drop(consumer);
+                                drop(pw_buffer);
+                                if let Err(err) = stream.flush(true) {
+                                    warn!("PipeWire playback: unable to drain the stream: {err:?}");
+                                    drain_cb.finish();
+                                }
+                            }
                         }
                     })
                     .register();
@@ -576,6 +603,11 @@ impl PlaybackDevice for PipeWirePlaybackDevice {
                 let playback_status_clone = playback_status.clone();
                 let quitter = MainLoopQuitter::new(&mainloop);
                 let stride = channels * store_bytes_per_sample;
+                // The process callback stops once the drain is requested, so this covers the
+                // time PipeWire takes to drain the stream, a few quanta.
+                let drain_timeout = Duration::from_secs_f64(4.0 * chunksize as f64 / samplerate as f64)
+                    + Duration::from_millis(200);
+                let drain_params = processing_params.clone();
                 // Buffer level monitoring parameters (similar to other backends)
                 let receiver_handle = thread::spawn(move || {
                     let thread_handle = match promote_current_thread_to_real_time(
@@ -659,6 +691,9 @@ impl PlaybackDevice for PipeWirePlaybackDevice {
                                 rate_reporter.interrupt();
                             }
                             Ok(AudioMessage::EndOfStream) => {
+                                // Stopping the stream right away would cut off what is queued.
+                                drain.end_of_stream();
+                                drain.wait(drain_timeout, &drain_params.playback_drain_cancelled);
                                 status_channel_clone
                                     .send(StatusMessage::PlaybackDone)
                                     .unwrap_or(());

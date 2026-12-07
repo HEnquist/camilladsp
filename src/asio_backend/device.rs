@@ -50,9 +50,9 @@ use crate::asio_backend::driver::{
 use crate::asio_backend::utils::{
     ChannelBuffers, asio_format_to_str, asio_sample_type_name, asio_sample_type_to_format,
     copy_from_queue_at_offset, create_asio_buffers, dispose_asio_buffers,
-    get_preferred_buffer_size, log_asio_latencies, make_channel_ids, query_device_format,
-    read_current_asio_sample_rate_hz, resolve_binary_format, resolve_format, start_asio_stream,
-    stop_asio_stream,
+    get_preferred_buffer_size, log_asio_latencies, make_channel_ids, output_latency_frames,
+    query_device_format, read_current_asio_sample_rate_hz, resolve_binary_format, resolve_format,
+    start_asio_stream, stop_asio_stream,
 };
 use crate::audiochunk::ChunkStats;
 use crate::audiodevice::*;
@@ -63,7 +63,7 @@ use crate::utils::countertimer;
 use crate::utils::rate_controller::RateAdjustReporter;
 use crate::utils::resampling::{ChunkResampler, new_resampler, resampler_is_async};
 use crate::utils::ringbuffer::{
-    BacklogTrimmer, RingBufferFeeder, on_playback_restart, priming_frames,
+    BacklogTrimmer, PlaybackDrain, RingBufferFeeder, on_playback_restart, priming_frames,
 };
 use crate::utils::rt_channel;
 use crate::utils::rt_priority::{
@@ -133,6 +133,12 @@ struct AsioPlaybackContext {
     running: bool,
     /// Whether the stream stopped because of an underrun, as opposed to not having started.
     interrupted: bool,
+    drain: Arc<PlaybackDrain>,
+    /// Callbacks after the one that writes the last frames of an ended stream, until the device
+    /// has played them. Set once the buffers are created, see [`drain_tail_callbacks`].
+    drain_tail_callbacks: usize,
+    /// Callbacks since the last frames of an ended stream were written.
+    drained_callbacks: usize,
 }
 
 /// Context passed to the ASIO capture callback via a global AtomicPtr.
@@ -288,6 +294,14 @@ fn make_callbacks(
     }
 }
 
+/// How many callbacks the playback callback waits at the end of a stream, after the one that
+/// writes the last frames. The next callback runs while the device plays them, and the one after
+/// that once it is done. Then the driver's output latency has to pass as well.
+/// Must be called after the buffers have been created.
+fn drain_tail_callbacks(devname: &str, buffer_size: usize) -> usize {
+    2 + output_latency_frames(devname).div_ceil(buffer_size.max(1))
+}
+
 /// ASIO bufferSwitch callback for playback.
 /// Reads converted audio bytes from the ring buffer and copies them into the ASIO output buffers.
 ///
@@ -324,15 +338,18 @@ pub unsafe extern "system" fn buffer_switch_playback(buffer_index: c_long, _dire
         let available = ctx.device_consumer.occupied_len();
         if available == 0 {
             // No data — fill remainder with silence
-            if ctx.running {
-                warn!("Playback interrupted, no data available.");
-                ctx.running = false;
-                ctx.interrupted = true;
+            // After the end of the stream, running out is not an underrun.
+            if !ctx.drain.is_draining() {
+                if ctx.running {
+                    warn!("Playback interrupted, no data available.");
+                    ctx.running = false;
+                    ctx.interrupted = true;
+                }
+                trace!(
+                    "ASIO playback callback: underrun, filled {} bytes of silence.",
+                    needed_bytes - ctx.sample_queue.len()
+                );
             }
-            trace!(
-                "ASIO playback callback: underrun, filled {} bytes of silence.",
-                needed_bytes - ctx.sample_queue.len()
-            );
             ctx.sample_queue.resize(needed_bytes, 0);
             break;
         }
@@ -384,6 +401,15 @@ pub unsafe extern "system" fn buffer_switch_playback(buffer_index: c_long, _dire
     }
     if needed_bytes > 0 {
         ctx.sample_queue.drain(0..needed_bytes);
+    }
+    if ctx.drain.is_draining() {
+        ctx.drain.tick();
+        if ctx.sample_queue.is_empty() && ctx.device_consumer.occupied_len() == 0 {
+            ctx.drained_callbacks += 1;
+            if ctx.drained_callbacks > ctx.drain_tail_callbacks {
+                ctx.drain.finish();
+            }
+        }
     }
 
     // Update buffer fill estimate.
@@ -847,8 +873,10 @@ fn register_and_wait(is_input: bool, num_channels: usize) -> Result<(), ConfigEr
         // Both contexts are guaranteed to be stored before register_and_wait is called.
         let pb_ctx = PLAYBACK_CONTEXT.load(Ordering::Acquire);
         if !pb_ctx.is_null() {
+            let tail_callbacks = drain_tail_callbacks(&devname, preferred_buf as usize);
             unsafe {
                 (*pb_ctx).channel_buffers = channel_buffers[..out_ch].to_vec();
+                (*pb_ctx).drain_tail_callbacks = tail_callbacks;
             }
         }
         let cap_ctx = CAPTURE_CONTEXT.load(Ordering::Acquire);
@@ -1416,6 +1444,8 @@ impl PlaybackDevice for AsioPlaybackDevice {
                 ));
                 let buffer_fill_clone = buffer_fill.clone();
                 let playback_restarted = Arc::new(AtomicBool::new(false));
+                let drain = PlaybackDrain::new();
+                let drain_params = processing_params.clone();
                 let mut chunk_stats = ChunkStats {
                     rms: vec![0.0; channels],
                     peak: vec![0.0; channels],
@@ -1527,6 +1557,9 @@ impl PlaybackDevice for AsioPlaybackDevice {
                         return;
                     }
                 };
+                let drain_timeout = Duration::from_secs_f64(
+                    4.0 * asio_buffer_size as f64 / samplerate as f64,
+                ) + Duration::from_millis(200);
 
                 // Size the ring buffer to fit at least the driver's actual buffer size,
                 // not just chunksize, so a single ASIO callback can never request more
@@ -1559,6 +1592,10 @@ impl PlaybackDevice for AsioPlaybackDevice {
                         buffer_fill: buffer_fill_clone,
                         running: false,
                         interrupted: false,
+                        drain: drain.clone(),
+                        // Filled in by register_and_wait once the buffers are created.
+                        drain_tail_callbacks: 0,
+                        drained_callbacks: 0,
                     });
                     let ctx_raw = Box::into_raw(ctx);
                     PLAYBACK_CONTEXT.store(ctx_raw, Ordering::Release);
@@ -1633,6 +1670,12 @@ impl PlaybackDevice for AsioPlaybackDevice {
                         buffer_fill: buffer_fill_clone,
                         running: false,
                         interrupted: false,
+                        drain: drain.clone(),
+                        drain_tail_callbacks: drain_tail_callbacks(
+                            &devname,
+                            preferred_buf as usize,
+                        ),
+                        drained_callbacks: 0,
                     });
                     let ctx_raw = Box::into_raw(ctx);
                     PLAYBACK_CONTEXT.store(ctx_raw, Ordering::Release);
@@ -1771,6 +1814,9 @@ impl PlaybackDevice for AsioPlaybackDevice {
                             rate_reporter.interrupt();
                         }
                         Ok(AudioMessage::EndOfStream) => {
+                            // Stopping the stream right away would cut off what is queued.
+                            drain.end_of_stream();
+                            drain.wait(drain_timeout, &drain_params.playback_drain_cancelled);
                             status_channel
                                 .send(StatusMessage::PlaybackDone)
                                 .unwrap_or(());
