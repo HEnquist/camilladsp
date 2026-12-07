@@ -20,13 +20,14 @@ use alsa::card::Iter;
 use alsa::ctl::{Ctl, DeviceIter, ElemId, ElemIface, ElemType, ElemValue};
 use alsa::device_name::HintIter;
 use alsa::hctl::{Elem, HCtl};
-use alsa::pcm::{Format, HwParams};
+use alsa::pcm::{Format, Frames, HwParams, State};
 use alsa::{Card, Direction};
 use alsa_sys;
 use nix::errno::Errno;
 use parking_lot::RwLock;
 use std::ffi::CString;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -278,6 +279,45 @@ pub fn state_desc(state: u32) -> String {
         }
         _ => format!("Unknown state with number {state}"),
     }
+}
+
+/// A non-blocking drain can return EAGAIN while the device still has audio to play.
+pub fn drain_playback(pcmdevice: &alsa::PCM, samplerate: usize, cancelled: &AtomicBool) -> Res<()> {
+    let (buffer_frames, _) = pcmdevice.get_params()?;
+    let timeout = Duration::from_secs_f64(buffer_frames as f64 / samplerate as f64)
+        + Duration::from_millis(200);
+    let mut last_progress = Instant::now();
+    let mut lowest_delay = Frames::MAX;
+    while !cancelled.load(Ordering::Relaxed) && !crate::SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
+        let status = pcmdevice.status()?;
+        let state = status.get_state();
+        if state == State::Setup {
+            return Ok(());
+        }
+        if state != State::Draining {
+            match pcmdevice.drain() {
+                Err(err) if err.errno() == Errno::EAGAIN as i32 => (),
+                result => return result.map_err(Into::into),
+            }
+            // Non-blocking dshare stays prepared if empty, or underruns after its last frame.
+            if matches!(state, State::Prepared | State::XRun)
+                && status.get_avail() >= buffer_frames as Frames
+            {
+                return Ok(());
+            }
+        }
+        // The actual playback clock can run slower than the configured rate.
+        let delay = status.get_delay();
+        if matches!(state, State::Running | State::Draining) && delay < lowest_delay {
+            lowest_delay = delay;
+            last_progress = Instant::now();
+        }
+        if last_progress.elapsed() >= timeout {
+            return Err("Timed out draining Alsa playback".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
 
 pub fn recover_suspended_pcm(pcmdevice: &alsa::PCM, direction: &str) -> Res<()> {

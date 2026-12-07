@@ -52,7 +52,7 @@ use crate::alsa_backend::threaded_buffermanager::{
 };
 use crate::alsa_backend::utils::{
     CaptureElements, CaptureParams, CaptureResult, ElemData, FileDescriptors, capture_time,
-    ensure_capture_running, find_elem, list_channels_as_text, list_device_names,
+    drain_playback, ensure_capture_running, find_elem, list_channels_as_text, list_device_names,
     list_formats_as_text, list_samplerates_as_text, pick_preferred_format, process_events,
     recover_suspended_pcm, restart_capture_pcm, resume_capture_pcm, state_desc,
     sync_linked_controls,
@@ -368,6 +368,7 @@ fn run_playback_inner_loop<C>(
     buffer_fill: &Mutex<countertimer::DeviceBufferEstimator>,
     playback_stalled: &AtomicBool,
     playback_restarted: &AtomicBool,
+    playback_drain_cancelled: &AtomicBool,
     samplerate: usize,
     chunksize: usize,
     channels: usize,
@@ -418,7 +419,7 @@ fn run_playback_inner_loop<C>(
             // The device paces the loop via play_buffer's internal pcmdevice.wait(),
             // so we only need try_recv here - no blocking required.
             let mut stop_requested = false;
-            loop {
+            while !end_of_stream && !channel_disconnected {
                 match rx_play.try_recv() {
                     Ok(PlaybackDeviceMessage::Data(bytes)) => {
                         sample_queue_bytes = sample_queue_bytes.saturating_add(bytes);
@@ -435,7 +436,6 @@ fn run_playback_inner_loop<C>(
                     }
                     Ok(PlaybackDeviceMessage::EndOfStream) => {
                         end_of_stream = true;
-                        break;
                     }
                     Ok(PlaybackDeviceMessage::Stop) => {
                         let drop_res = pcmdevice.drop();
@@ -446,7 +446,6 @@ fn run_playback_inner_loop<C>(
                     Err(rt_channel::TryRecvError::Empty) => break,
                     Err(rt_channel::TryRecvError::Disconnected) => {
                         channel_disconnected = true;
-                        break;
                     }
                 }
             }
@@ -573,18 +572,17 @@ fn run_playback_inner_loop<C>(
             }
         } else if end_of_stream || channel_disconnected {
             // All queued data has been written to the device.
-            if channel_disconnected {
-                status_channel_inner
-                    .send(StatusMessage::PlaybackError(
-                        "Playback inner queue disconnected".to_string(),
-                    ))
-                    .unwrap_or(());
+            let status = if channel_disconnected {
+                pcmdevice.drain().unwrap_or_default();
+                StatusMessage::PlaybackError("Playback inner queue disconnected".to_string())
+            } else if !device_stalled
+                && let Err(err) = drain_playback(pcmdevice, samplerate, playback_drain_cancelled)
+            {
+                StatusMessage::PlaybackError(err.to_string())
             } else {
-                status_channel_inner
-                    .send(StatusMessage::PlaybackDone)
-                    .unwrap_or(());
-            }
-            pcmdevice.drain().unwrap_or_default();
+                StatusMessage::PlaybackDone
+            };
+            status_channel_inner.send(status).unwrap_or(());
             break;
         } else {
             // No data available yet. Wait for the next message, but only for half the time
@@ -616,11 +614,7 @@ fn run_playback_inner_loop<C>(
                     }
                 }
                 Ok(PlaybackDeviceMessage::EndOfStream) => {
-                    status_channel_inner
-                        .send(StatusMessage::PlaybackDone)
-                        .unwrap_or(());
-                    pcmdevice.drain().unwrap_or_default();
-                    break;
+                    end_of_stream = true;
                 }
                 Ok(PlaybackDeviceMessage::Stop) => {
                     let drop_res = pcmdevice.drop();
@@ -663,13 +657,7 @@ fn run_playback_inner_loop<C>(
                     }
                 }
                 Err(rt_channel::RecvTimeoutError::Disconnected) => {
-                    status_channel_inner
-                        .send(StatusMessage::PlaybackError(
-                            "Playback inner queue disconnected".to_string(),
-                        ))
-                        .unwrap_or(());
-                    pcmdevice.drain().unwrap_or_default();
-                    break;
+                    channel_disconnected = true;
                 }
             }
         }
@@ -1169,6 +1157,7 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                 // Set by the inner thread every time it restarts the device.
                 let playback_restarted = Arc::new(AtomicBool::new(false));
                 let playback_restarted_inner = playback_restarted.clone();
+                let processing_params_inner = processing_params.clone();
 
                 let innerhandle = thread::Builder::new()
                     .name("AlsaPlaybackInner".to_string())
@@ -1233,6 +1222,7 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                                     &buffer_fill_inner,
                                     &playback_stalled_inner,
                                     &playback_restarted_inner,
+                                    &processing_params_inner.playback_drain_cancelled,
                                     samplerate,
                                     chunksize,
                                     channels,
