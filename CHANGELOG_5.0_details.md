@@ -273,6 +273,16 @@ See [CHANGELOG.md](CHANGELOG.md) for the short version.
   playback device at small chunk sizes. Waiting now blocks right away, and the worst delay in the
   same test was below 0.4 ms. The channels are still crossbeam channels, wrapped so that a blocked
   thread is woken by a condition variable instead.
+- At the end of a stream, for example when a file capture reaches the end of the file, the
+  playback device was stopped as soon as it had been given the last chunk.
+  What was still queued for the device and in the device buffer was lost, typically the last few
+  chunks of the stream.
+  Playback now waits for the device to play everything before it reports that it is done.
+  The wait follows the device clock, so a device that runs slow still gets to finish,
+  and it is given up if the device stops playing. A `Stop` or `Exit` command ends it right away.
+  This applies to the Alsa, CoreAudio and PipeWire backends.
+  On Alsa, the drain call returned at once since the playback device is opened in non-blocking
+  mode. On PipeWire, the stream is now drained with PipeWire's own drain call.
 
 ### Alsa
 - After a capture overrun, the capture device is now started right after it is prepared.
