@@ -1,4 +1,4 @@
-"""A stdin capture played on PipeWire, through a start and a restart, without losing a frame.
+"""A stdin capture played on PipeWire through a start, a restart and the end of the stream.
 
 Stdin has no clock of its own. While data is coming it reads as fast as the pipeline
 takes it, so it runs ahead of the playback and keeps the channel to it full. After every
@@ -105,8 +105,7 @@ def test_no_frames_are_lost_at_a_start_or_a_restart(spawn_cdsp, tmp_path):
         f"frames were dropped, the counter jumps at "
         f"{[(int(highest[i]), int(highest[i + 1])) for i in jumps[:5]]}"
     )
-    assert highest[-1] > len(values) * 3 // 4, (
-        f"only {highest[-1]} of {len(values)} frames came out"
-    )
+    # The end of the stream is played out before the stream is stopped.
+    assert highest[-1] == len(values), f"only {highest[-1]} of {len(values)} frames came out"
     holes = np.flatnonzero(np.diff(signal_frames) > 1)
     assert len(holes) > 0, "the playback did not restart during the pause"
