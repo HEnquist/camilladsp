@@ -1,7 +1,7 @@
 """Pushed event subscriptions.
 
 A subscribed connection accepts nothing but `StopSubscription`,
-`src/websocket_server/mod.rs:625`, and holds one subscription at a time. So the tests
+`src/websocket_server/mod.rs:591`, and holds one subscription at a time. So the tests
 that want to both watch a stream and drive the engine subscribe on a second connection
 from `cdsp.new_client()` and keep sending commands on the first.
 

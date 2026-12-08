@@ -191,6 +191,37 @@ def test_subscribed_spectra_peak_at_the_generator_frequency(cdsp):
     client.stop_subscription()
 
 
+def test_stopping_processing_ends_the_subscription(start_cdsp, config_file):
+    """The ProcessingStopped event cancels the subscription, with no StopSubscription.
+
+    The command goes out the moment the event arrives, on purpose. The server keeps
+    reading with the short subscription timeout right after sending the event, so a
+    command that lands in that window used to be refused as if the stream were still
+    active (#599). Over loopback the round trip is far shorter than that window.
+    """
+    # --wait keeps the process alive once processing stops.
+    cdsp = start_cdsp(
+        config=config_file({"freq: 1000": f"freq: {TONE_HZ}"}), extra_args=["--wait"]
+    )
+    client = cdsp.new_client()
+    assert client.send_raw("SubscribeSpectrum", {**REQUEST, "max_rate": 20.0})["result"] == "Ok"
+    client.recv_events(1, timeout=10.0)
+    cdsp.send("Stop")
+    while True:
+        event = client.recv(timeout=10.0)
+        assert event["reply"] == "SpectrumEvent", event
+        if event["result"] != "Ok":
+            break
+    assert event["result"] == "ProcessingStopped"
+    assert "value" not in event or event["value"] is None
+    reply = client.send_raw("GetState")
+    assert reply.get("result") == "Ok", reply
+    assert reply["value"] == "Inactive"
+    # And nothing more is pushed, the GetState reply was the next message.
+    with pytest.raises(TimeoutError):
+        client.recv(timeout=0.5)
+
+
 def test_max_rate_caps_the_push_rate(cdsp):
     """max_rate is a cap, not a cadence, so only the lower bound on the gap is fixed."""
     client = cdsp.new_client()
