@@ -348,13 +348,7 @@ macro_rules! make_handler {
                     let mut last_capture_stream_generation = 0_u64;
                     let mut last_state_stream_generation = 0_u64;
                     let mut last_state_stream_value = ProcessingState::Inactive;
-                    let mut stop_spectrum_subscription = false;
                     loop {
-                        if stop_spectrum_subscription {
-                            stop_spectrum_subscription = false;
-                            active_stream = None;
-                            set_stream_timeout(&mut websocket, None);
-                        }
                         if let Some(stream) = active_stream.as_mut() {
                             match stream {
                                 ActiveStream::SignalLevels(side) => match *side {
@@ -501,7 +495,11 @@ macro_rules! make_handler {
                                             warn!("Failed to write: {}", err);
                                             break;
                                         }
-                                        stop_spectrum_subscription = true;
+                                        // The event cancels the subscription, so clear it
+                                        // before the read below. A command arriving right
+                                        // after the event must not be refused as streaming.
+                                        active_stream = None;
+                                        set_stream_timeout(&mut websocket, None);
                                     } else {
                                         let now = Instant::now();
                                         let elapsed = state

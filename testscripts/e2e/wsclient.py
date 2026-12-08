@@ -102,7 +102,7 @@ class Client:
 
         Events queued before the command was handled still arrive first, so the reply is
         not necessarily the next message on the socket. Only `StopSubscription` is
-        accepted while a stream is active, `src/websocket_server/mod.rs:625`, so
+        accepted while a stream is active, `src/websocket_server/mod.rs:591`, so
         everything else comes back as an `Invalid` reply, and this does not raise on it.
         """
         message = {"command": command, **fields}
