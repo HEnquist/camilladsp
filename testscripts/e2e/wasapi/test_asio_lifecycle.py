@@ -11,6 +11,7 @@ import pytest
 
 from .cable import (
     EXIT_OK,
+    EXIT_PROCESSING_ERROR,
     STEINBERG,
     asio_block,
     wait_for_peak,
@@ -66,6 +67,16 @@ def test_a_driver_that_does_not_exist(start_cdsp, win_config, side):
     reason = wait_for_stop(cdsp)
     assert list(reason) == ["CaptureError" if side == "capture" else "PlaybackError"]
     assert cdsp.exit() == EXIT_OK
+
+
+@pytest.mark.parametrize("side", ["capture", "playback"])
+def test_a_driver_that_does_not_exist_without_wait_exits_with_an_error(
+    spawn_cdsp, win_config, side
+):
+    """Without `--wait` the failure is what the exit code says, issue #602."""
+    config = win_config(direction=side, **{side: asio_block(side, device="No Such Driver")})
+    process, _ = spawn_cdsp(config=config)
+    assert process.wait(timeout=20) == EXIT_PROCESSING_ERROR
 
 
 def test_stop_and_reload(start_cdsp, win_config):

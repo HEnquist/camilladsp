@@ -734,8 +734,15 @@ These are the exit codes CamillaDSP will give:
 | --------- | ------- |
 | 0         | Normal exit, no error |
 | 101       | Invalid config file, see the error message for details |
-| 102       | Error from DSP process, see the error message for details |
-| 103       | Forced exit by a second SIGINT before before a normal exit was completed |
+| 102       | Processing stopped on an error, see the error message for details |
+| 103       | Forced exit by a second SIGINT before a normal exit was completed |
+
+Without `--wait`, CamillaDSP exits when processing stops.
+The exit code then tells why it stopped.
+A normal end, such as a file capture reaching the end of the file, gives 0.
+An error, such as a device failure or a device changing its sample rate, gives 102.
+With `--wait`, the process keeps running after processing stops,
+and the reason is available from the `GetStopReason` websocket command.
 
 
 ## Reloading the configuration

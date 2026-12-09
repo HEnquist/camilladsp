@@ -28,6 +28,7 @@ from swdevices import BYTES_PER_SAMPLE, FORMATS, decode, encode, file_playback, 
 pytestmark = pytest.mark.stock
 
 EXIT_OK = 0
+EXIT_PROCESSING_ERROR = 102
 
 FRAMES = 4096
 CHANNELS = 2
@@ -292,6 +293,29 @@ def test_a_stream_that_runs_out_sets_done(start_cdsp, config_file, tmp_path):
     assert cdsp.poll_until_true("GetStopReason", lambda reason: reason != "None") == "Done"
     assert cdsp.poll_until("GetState", "Inactive")
     assert cdsp.exit() == EXIT_OK
+
+
+def test_a_playback_that_cannot_be_opened_without_wait_exits_with_an_error(
+    spawn_cdsp, config_file, tmp_path
+):
+    """A device that fails to open ends the process with EXIT_PROCESSING_ERROR.
+
+    The stock build's half of the exit code tests in `test_failures.py`, issue #602. A
+    playback file in a directory that does not exist passes validation and fails when
+    the device opens it. `run_to_completion` above is the normal end, which exits with
+    EXIT_OK.
+    """
+    source, _, _ = write_input(tmp_path, "F64_LE")
+    destination = str(tmp_path / "nodir" / "out.raw")
+    config = config_file(
+        {
+            FILE_CAPTURE: raw_capture(source, "F64_LE"),
+            FILE_PLAYBACK: file_playback(destination, "F64_LE"),
+        },
+        base="file_devices.yml",
+    )
+    process, _ = spawn_cdsp(config=config)
+    assert process.wait(timeout=20) == EXIT_PROCESSING_ERROR
 
 
 def test_a_reload_reopens_the_input_from_the_start(start_cdsp, config_file, tmp_path):

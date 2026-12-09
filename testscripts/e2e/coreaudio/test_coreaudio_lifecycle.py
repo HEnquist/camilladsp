@@ -22,6 +22,7 @@ from .blackhole import (
 pytestmark = pytest.mark.coreaudio
 
 EXIT_OK = 0
+EXIT_PROCESSING_ERROR = 102
 LEVEL_DB = -6.0
 
 
@@ -111,6 +112,16 @@ def test_a_device_that_does_not_exist(start_cdsp, ca_config, feeder, side):
     reason = wait_for_stop(cdsp)
     assert list(reason) == ["CaptureError" if side == "capture" else "PlaybackError"]
     assert cdsp.exit() == EXIT_OK
+
+
+@pytest.mark.parametrize("side", ["capture", "playback"])
+def test_a_device_that_does_not_exist_without_wait_exits_with_an_error(
+    spawn_cdsp, ca_config, feeder, side
+):
+    """Without `--wait` the failure is what the exit code says, issue #602."""
+    feeder()
+    process, _ = spawn_cdsp(config=ca_config(**{f"{side}_device": "No Such Device"}))
+    assert process.wait(timeout=20) == EXIT_PROCESSING_ERROR
 
 
 def test_exclusive_mode_holds_the_playback_device_and_lets_it_go(start_cdsp, ca_config, feeder):
