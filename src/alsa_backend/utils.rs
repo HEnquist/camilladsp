@@ -281,6 +281,11 @@ pub fn state_desc(state: u32) -> String {
     }
 }
 
+/// The playback error for a stream that ends while the device is stalled.
+/// What is left in the buffer is never played, so the stream did not end normally.
+pub const STALLED_AT_END_OF_STREAM: &str =
+    "Playback device was stalled at the end of the stream, the end was not played";
+
 /// A non-blocking drain can return EAGAIN while the device still has audio to play.
 pub fn drain_playback(pcmdevice: &alsa::PCM, samplerate: usize, cancelled: &AtomicBool) -> Res<()> {
     let (buffer_frames, _) = pcmdevice.get_params()?;

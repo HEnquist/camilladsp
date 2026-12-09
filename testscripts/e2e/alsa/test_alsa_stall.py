@@ -10,7 +10,7 @@ CamillaDSP is on the first loopback card and keeps running all along, the way th
 microphone or the DAC on the other side of a gadget does. The card can lose time on a
 busy machine, and a test that fails after it did is run again, see `attempts`.
 
-Four things can go wrong, and each has a test:
+Five things can go wrong, and each has a test:
 
 - A stalled capture has to show in the processing state.
 - A playback that resumes has to play what comes in again. The device moves on silence
@@ -21,6 +21,8 @@ Four things can go wrong, and each has a test:
 - On resume, whatever piled up during the stall, zeros in the device and stale chunks in
   the backend's own queues, is played before anything current. The level then starts
   far from where it was, and rate adjust can only move it at half a percent.
+- A stream that ends while the playback is stalled is never played to its end, and
+  must not be reported as having ended normally.
 
 Rate adjust writes the capture cable's rate shift, as in test_alsa_rate_adjust.py. On
 the stall card that control does nothing, since a cable on a card timer moves one
@@ -88,6 +90,7 @@ SETTLE_TIMEOUT = 30.0
 # How many times a test is run before a stall card that keeps losing time fails it.
 ATTEMPTS = 3
 EXIT_OK = 0
+EXIT_PROCESSING_ERROR = 102
 STALL_CABLES = {"playback": 0, "capture": 1}
 # The feeder's tone, see the `feeder` fixture, and how close a peak has to come to it.
 RATE = 48000
@@ -460,3 +463,38 @@ def test_the_process_exits_while_a_device_is_stalled(attempts, direction):
         assert run.cdsp.exit() == EXIT_OK
 
     attempts(direction, body)
+
+
+@pytest.mark.parametrize("wait", [True, False], ids=["wait", "no_wait"])
+def test_a_stream_that_ends_during_a_playback_stall_is_an_error(
+    dummy_clock, start_cdsp, alsa_config, feeder, wait
+):
+    """A stalled playback never plays the end of the stream, so it did not end normally.
+
+    Issue #602. The backend used to skip the drain and report `PlaybackDone`, which a
+    supervisor reads as the audio having been played. The stream ends through
+    `stop_on_inactive`, as in test_alsa_lifecycle.py, by stopping the feeder. Without
+    `--wait` the error is what the exit code says.
+
+    Nothing here depends on the level, so a stall card that loses time does no harm and
+    the test does not go through `attempts`.
+    """
+    setup = SETUPS["playback"]
+    clock = dummy_clock(setup.period)
+    feed = feeder()
+    config = alsa_config(
+        playback_device=STALL_PLAYBACK,
+        chunksize=setup.chunksize,
+        capture={"stop_on_inactive": True},
+    )
+    cdsp = start_cdsp(config=config, extra_args=["--wait"] if wait else [])
+    clock.stop()
+    wait_for_hw_ptr("playback", moving=False)
+    time.sleep(DETECT_TIME)
+    feed.stop()
+    if wait:
+        reason = cdsp.poll_until_true("GetStopReason", lambda value: value != "None")
+        assert list(reason) == ["PlaybackError"]
+        assert "stalled" in reason["PlaybackError"]
+    else:
+        assert cdsp.process.wait(timeout=20) == EXIT_PROCESSING_ERROR

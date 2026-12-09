@@ -51,11 +51,11 @@ use crate::alsa_backend::threaded_buffermanager::{
     CaptureBufferManager, DeviceBufferManager, PlaybackBufferManager,
 };
 use crate::alsa_backend::utils::{
-    CaptureElements, CaptureParams, CaptureResult, ElemData, FileDescriptors, capture_time,
-    drain_playback, ensure_capture_running, find_elem, list_channels_as_text, list_device_names,
-    list_formats_as_text, list_samplerates_as_text, pick_preferred_format, process_events,
-    recover_suspended_pcm, restart_capture_pcm, resume_capture_pcm, state_desc,
-    sync_linked_controls,
+    CaptureElements, CaptureParams, CaptureResult, ElemData, FileDescriptors,
+    STALLED_AT_END_OF_STREAM, capture_time, drain_playback, ensure_capture_running, find_elem,
+    list_channels_as_text, list_device_names, list_formats_as_text, list_samplerates_as_text,
+    pick_preferred_format, process_events, recover_suspended_pcm, restart_capture_pcm,
+    resume_capture_pcm, state_desc, sync_linked_controls,
 };
 use crate::utils::rate_controller::RateAdjustReporter;
 use crate::utils::resampling::{ChunkResampler, new_resampler, resampler_is_async};
@@ -551,7 +551,7 @@ fn run_playback_inner_loop<C>(
                 let status = if channel_disconnected {
                     StatusMessage::PlaybackError("Playback inner queue disconnected".to_string())
                 } else {
-                    StatusMessage::PlaybackDone
+                    StatusMessage::PlaybackError(STALLED_AT_END_OF_STREAM.to_string())
                 };
                 status_channel_inner.send(status).unwrap_or(());
                 pcmdevice.drop().unwrap_or_default();
@@ -575,8 +575,9 @@ fn run_playback_inner_loop<C>(
             let status = if channel_disconnected {
                 pcmdevice.drain().unwrap_or_default();
                 StatusMessage::PlaybackError("Playback inner queue disconnected".to_string())
-            } else if !device_stalled
-                && let Err(err) = drain_playback(pcmdevice, samplerate, playback_drain_cancelled)
+            } else if device_stalled {
+                StatusMessage::PlaybackError(STALLED_AT_END_OF_STREAM.to_string())
+            } else if let Err(err) = drain_playback(pcmdevice, samplerate, playback_drain_cancelled)
             {
                 StatusMessage::PlaybackError(err.to_string())
             } else {

@@ -20,8 +20,8 @@ reachable. Each one stands for a different thing a real device does:
 The shape shared by all of them is worth knowing before reading the tests. A fatal device
 event clears the active config, `src/engine.rs:84`, so the engine does not come back on
 its own: under `--wait` it drops to `Inactive` and stands by, and without `--wait` the
-supervisor finds no config and no queued command and exits. That is what makes the stop
-reason observable at all. Were the session restarted automatically, the reason would be
+supervisor finds no config and no queued command and exits, with an exit code that says
+whether the session failed. That is what makes the stop reason observable at all. Were the session restarted automatically, the reason would be
 reset by the next `CaptureReady`, `src/engine.rs:212`, a few milliseconds later, and
 there would be nothing to poll for.
 
@@ -33,6 +33,7 @@ import time
 import pytest
 
 EXIT_OK = 0
+EXIT_PROCESSING_ERROR = 102
 
 NOMINAL_RATE = 48000
 # A rate far enough from the configured 48000 to clear the 4 % threshold in
@@ -135,16 +136,34 @@ def test_a_reload_restarts_the_devices_after_a_failure(control_cdsp):
     cdsp.poll_until_true("GetCaptureRate", lambda rate: rate > 0)
 
 
-def test_a_device_failure_without_wait_ends_the_process(control_cdsp):
+@pytest.mark.parametrize("device", ["capture", "playback"])
+def test_a_device_failure_without_wait_ends_the_process_with_an_error(control_cdsp, device):
     """Without `--wait` there is no config left to run and nothing to wait for.
 
-    Worth pinning down because the exit code is not the one it looks like it should be.
-    A device failure is a clean shutdown as far as the supervisor is concerned, so this
-    is EXIT_OK and not EXIT_PROCESSING_ERROR: the latter is only reached when `run`
-    itself returns an error, `src/engine.rs:466`, which a device cannot cause.
+    The stop reason goes with the process, so the exit code is all a supervisor has to
+    tell a failed session from one that ran out of audio. Issue #602: this used to be
+    EXIT_OK, the same as a normal end.
     """
     cdsp = control_cdsp()
-    cdsp.capture_control.set("error", 1)
+    control_for(cdsp, device).set("error", 1)
+    assert cdsp.process.wait(timeout=20) == EXIT_PROCESSING_ERROR
+
+
+def test_a_rate_change_without_wait_ends_the_process_with_an_error(control_cdsp):
+    """A format change stops the session like a failure does, and is reported like one.
+
+    The session did not end on its own, and a supervisor has to start it again with a
+    config for the new rate.
+    """
+    cdsp = control_cdsp()
+    cdsp.playback_control.set("rate", CHANGED_RATE)
+    assert cdsp.process.wait(timeout=20) == EXIT_PROCESSING_ERROR
+
+
+def test_a_stream_that_ends_without_wait_exits_cleanly(control_cdsp):
+    """The other side of the above: a stream that runs out is a normal end."""
+    cdsp = control_cdsp()
+    cdsp.capture_control.set("eof", 1)
     assert cdsp.process.wait(timeout=20) == EXIT_OK
 
 
@@ -248,6 +267,27 @@ def test_a_stream_that_ends_sets_done(control_cdsp):
     cdsp = control_cdsp(extra_args=["--wait"])
     cdsp.capture_control.set("eof", 1)
     assert wait_for_standby(cdsp) == "Done"
+
+
+def test_a_stream_that_ends_on_a_stalled_playback_is_an_error(control_cdsp):
+    """A stalled playback never plays the end of the stream, so the stream did not end.
+
+    The dummy stall stands for the ALSA one, a UAC2 gadget whose host closed its stream.
+    Reporting `Done` here would tell a supervisor that the audio was played. Issue #602.
+    """
+    cdsp = control_cdsp(extra_args=["--wait"])
+    cdsp.playback_control.set("stall", 1)
+    cdsp.capture_control.set("eof", 1)
+    assert wait_for_standby(cdsp) == {
+        "PlaybackError": "Dummy playback device was stalled at the end of the stream"
+    }
+
+
+def test_a_stream_that_ends_on_a_stalled_playback_without_wait_is_an_error(control_cdsp):
+    cdsp = control_cdsp()
+    cdsp.playback_control.set("stall", 1)
+    cdsp.capture_control.set("eof", 1)
+    assert cdsp.process.wait(timeout=20) == EXIT_PROCESSING_ERROR
 
 
 def test_nothing_overwrites_a_natural_end(control_cdsp):

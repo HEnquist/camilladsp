@@ -49,10 +49,10 @@ use crate::alsa_backend::buffermanager::{
 };
 use crate::alsa_backend::utils::{
     CaptureElements, CaptureParams, CaptureResult, ElemData, FileDescriptors, PlaybackParams,
-    capture_time, drain_playback, ensure_capture_running, find_elem, list_channels_as_text,
-    list_device_names, list_formats_as_text, list_samplerates_as_text, pick_preferred_format,
-    process_events, recover_suspended_pcm, restart_capture_pcm, resume_capture_pcm, state_desc,
-    sync_linked_controls,
+    STALLED_AT_END_OF_STREAM, capture_time, drain_playback, ensure_capture_running, find_elem,
+    list_channels_as_text, list_device_names, list_formats_as_text, list_samplerates_as_text,
+    pick_preferred_format, process_events, recover_suspended_pcm, restart_capture_pcm,
+    resume_capture_pcm, state_desc, sync_linked_controls,
 };
 use crate::utils::rate_controller::{LevelReading, RateAdjustReporter};
 use crate::utils::resampling::{ChunkResampler, new_resampler, resampler_is_async};
@@ -738,13 +738,17 @@ fn playback_loop_bytes(
                 }
             }
             Ok(AudioMessage::EndOfStream) => {
-                let status = if !pcm_paused
-                    && !device_stalled
+                let status = if device_stalled {
+                    // A stalled device would never play what is left, so draining it
+                    // could only time out.
+                    StatusMessage::PlaybackError(STALLED_AT_END_OF_STREAM.to_string())
+                } else if !pcm_paused
                     && let Err(err) = drain_playback(
                         pcmdevice,
                         params.samplerate,
                         &params.processing_params.playback_drain_cancelled,
-                    ) {
+                    )
+                {
                     StatusMessage::PlaybackError(err.to_string())
                 } else {
                     StatusMessage::PlaybackDone
