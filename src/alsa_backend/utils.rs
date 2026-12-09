@@ -17,7 +17,7 @@
 use crate::config::{AlsaSampleFormat, BinarySampleFormat};
 use crate::{CaptureStatus, PlaybackStatus, Res, StatusMessage};
 use alsa::card::Iter;
-use alsa::ctl::{Ctl, DeviceIter, ElemId, ElemIface, ElemType, ElemValue};
+use alsa::ctl::{Ctl, ElemId, ElemIface, ElemType, ElemValue, PcmDeviceIter};
 use alsa::device_name::HintIter;
 use alsa::hctl::{Elem, HCtl};
 use alsa::pcm::{Format, Frames, HwParams, State};
@@ -102,9 +102,10 @@ pub fn get_card_names(card: &Card, input: bool, names: &mut Vec<(String, String)
     let cardinfo = ctl.card_info()?;
     let card_id = cardinfo.get_id()?;
     let card_name = cardinfo.get_name()?;
-    for device in DeviceIter::new(&ctl) {
+    for device in PcmDeviceIter::new(&ctl) {
+        let device = device?;
         // Read info from Ctl
-        let pcm_info = ctl.pcm_info(device as u32, 0, dir)?;
+        let pcm_info = ctl.pcm_info(device, 0, dir)?;
 
         // Read PCM name
         let pcm_name = pcm_info.get_name()?.to_string();
@@ -112,7 +113,7 @@ pub fn get_card_names(card: &Card, input: bool, names: &mut Vec<(String, String)
         // Loop through subdevices and get their names
         let subdevs = pcm_info.get_subdevices_count();
         for subdev in 0..subdevs {
-            let pcm_info = ctl.pcm_info(device as u32, subdev, dir)?;
+            let pcm_info = ctl.pcm_info(device, subdev, dir)?;
             // Build the full device id
             let subdevice_id = format!("hw:{card_id},{device},{subdev}").to_string();
 
