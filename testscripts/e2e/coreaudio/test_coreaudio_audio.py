@@ -15,6 +15,8 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK
+
 from .blackhole import (
     FEED_DEVICE,
     NOMINAL_RATE,
@@ -29,7 +31,6 @@ from .blackhole import (
 
 pytestmark = pytest.mark.coreaudio
 
-EXIT_OK = 0
 RATE = NOMINAL_RATE
 LEVEL_DB = -6.0
 

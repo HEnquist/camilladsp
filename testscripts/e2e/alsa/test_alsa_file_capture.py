@@ -23,6 +23,8 @@ import time
 import numpy as np
 import pytest
 
+from exitcodes import EXIT_OK
+
 from .loopback import (
     ALSA_FORMAT, PLAYBACK, PLAYBACK_CABLE, RECORD, STALL_CARD, STALL_PLAYBACK, STALL_RECORD,
     DummyClock, decode, encode, pcm_state, stall_card_present, wait_for_pcm_state,
@@ -30,7 +32,6 @@ from .loopback import (
 
 pytestmark = pytest.mark.alsa
 
-EXIT_OK = 0
 RATE = 48000
 FMT = "S32_LE"
 CHUNKSIZE = 1024

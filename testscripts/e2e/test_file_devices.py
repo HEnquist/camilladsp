@@ -27,9 +27,7 @@ import numpy as np
 import pytest
 
 from conftest import DUMMY_PLAYBACK, FILE_PLAYBACK, SAMPLERATE, SINE_FREQ, SINE_LEVEL_DB, read_raw
-
-EXIT_OK = 0
-EXIT_BAD_CONFIG = 101
+from exitcodes import EXIT_BAD_CONFIG, EXIT_OK
 
 CHUNKSIZE = 1024
 # A -6 dBFS sine, so the peak is exact and the RMS is 3.01 dB below it.

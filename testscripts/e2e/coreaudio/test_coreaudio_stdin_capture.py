@@ -23,11 +23,12 @@ import time
 import numpy as np
 import pytest
 
+from exitcodes import EXIT_OK
+
 from .blackhole import NOMINAL_RATE, SINK_CHANNELS, SINK_DEVICE
 
 pytestmark = pytest.mark.coreaudio
 
-EXIT_OK = 0
 RATE = NOMINAL_RATE
 CHUNKSIZE = 1024
 FRAMES = 140 * CHUNKSIZE

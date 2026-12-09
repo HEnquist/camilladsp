@@ -15,6 +15,8 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK
+
 from .loopback import (
     DUMMY,
     LOOPBACK_FORMATS,
@@ -27,7 +29,6 @@ from .loopback import (
 
 pytestmark = pytest.mark.alsa
 
-EXIT_OK = 0
 RATE = 48000
 LEVEL_DB = -6.0
 

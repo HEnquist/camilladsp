@@ -10,8 +10,9 @@ them.
 
 import pytest
 
+from exitcodes import EXIT_OK
+
 from .cable import (
-    EXIT_OK,
     RATE,
     asio_block,
     assert_tone,

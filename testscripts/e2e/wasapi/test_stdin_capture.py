@@ -22,9 +22,10 @@ import time
 import numpy as np
 import pytest
 
+from exitcodes import EXIT_OK
+
 from .cable import (
     CHANNELS,
-    EXIT_OK,
     LEVEL_DB,
     RATE,
     TONE_HZ,

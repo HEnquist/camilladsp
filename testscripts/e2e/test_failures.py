@@ -32,8 +32,7 @@ import time
 
 import pytest
 
-EXIT_OK = 0
-EXIT_PROCESSING_ERROR = 102
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
 
 NOMINAL_RATE = 48000
 # A rate far enough from the configured 48000 to clear the 4 % threshold in

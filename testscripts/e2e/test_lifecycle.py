@@ -11,15 +11,14 @@ import sys
 
 import pytest
 
+from exitcodes import EXIT_BAD_CONFIG, EXIT_OK
+
 # CamillaDSP registers SIGHUP and SIGUSR1 only on non-Windows, and on Windows it polls a
 # flag for SIGINT alone, see src/engine_process_signals.rs. Delivering even that one from
 # Python needs a console control event against a separate process group, which would
 # reach pytest itself, so the signal cases are all Unix here.
 ON_WINDOWS = sys.platform == "win32"
 unix_only = pytest.mark.skipif(ON_WINDOWS, reason="no unix signals on Windows")
-
-EXIT_OK = 0
-EXIT_BAD_CONFIG = 101
 
 
 def test_starts_and_reaches_running(cdsp):

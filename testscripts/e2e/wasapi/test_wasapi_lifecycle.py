@@ -10,9 +10,9 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
+
 from .cable import (
-    EXIT_OK,
-    EXIT_PROCESSING_ERROR,
     SIXTEEN,
     capture_endpoint,
     opens_exclusive,

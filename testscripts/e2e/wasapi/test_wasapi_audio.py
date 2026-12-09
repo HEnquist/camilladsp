@@ -17,8 +17,9 @@ See "Differences between drivers" in docs/backend_wasapi.md.
 
 import pytest
 
+from exitcodes import EXIT_OK
+
 from .cable import (
-    EXIT_OK,
     RATE,
     assert_tone,
     capture_endpoint,

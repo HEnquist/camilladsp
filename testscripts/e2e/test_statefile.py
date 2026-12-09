@@ -7,6 +7,8 @@ testable at all without waiting out a fixed second.
 
 import pytest
 
+from exitcodes import EXIT_OK
+
 
 @pytest.fixture
 def statefile(tmp_path):
@@ -29,7 +31,7 @@ def test_volume_and_mute_survive_a_restart(start_cdsp, statefile):
     cdsp.send("SetFaderVolume", -7.5, fader=3)
     cdsp.send("SetFaderMute", True, fader=2)
     cdsp.poll_until("GetStateFileUpdated", True)
-    assert cdsp.exit() == 0
+    assert cdsp.exit() == EXIT_OK
 
     # Only the state file this time, so the config path has to come from it as well.
     restarted = start_cdsp(config=None, extra_args=["--statefile", statefile])
@@ -44,7 +46,7 @@ def test_the_config_path_is_remembered(start_cdsp, statefile, config_file):
     path = config_file()
     cdsp = start_cdsp(config=path, extra_args=["--statefile", statefile])
     cdsp.poll_until("GetStateFileUpdated", True)
-    assert cdsp.exit() == 0
+    assert cdsp.exit() == EXIT_OK
 
     restarted = start_cdsp(config=None, extra_args=["--statefile", statefile])
     assert restarted.send("GetConfigFilePath") == path
@@ -55,7 +57,7 @@ def test_no_config_ignores_the_remembered_path(start_cdsp, statefile):
     """--no_config is how a restart is kept in standby despite a saved config."""
     cdsp = start_cdsp(extra_args=["--statefile", statefile])
     cdsp.poll_until("GetStateFileUpdated", True)
-    assert cdsp.exit() == 0
+    assert cdsp.exit() == EXIT_OK
 
     restarted = start_cdsp(
         config=None,

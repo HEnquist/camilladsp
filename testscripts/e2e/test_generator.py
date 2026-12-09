@@ -20,11 +20,10 @@ import numpy as np
 import pytest
 
 from conftest import FILE_CAPTURE, FILE_PLAYBACK
+from exitcodes import EXIT_OK
 from swdevices import file_playback, generator_capture, read_exactly, stdout_playback
 
 pytestmark = pytest.mark.stock
-
-EXIT_OK = 0
 
 SAMPLERATE = 48000
 CHANNELS = 2

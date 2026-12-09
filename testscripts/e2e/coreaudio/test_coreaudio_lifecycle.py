@@ -12,6 +12,8 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
+
 from .blackhole import (
     FEED_DEVICE,
     SINK_DEVICE,
@@ -21,8 +23,6 @@ from .blackhole import (
 
 pytestmark = pytest.mark.coreaudio
 
-EXIT_OK = 0
-EXIT_PROCESSING_ERROR = 102
 LEVEL_DB = -6.0
 
 

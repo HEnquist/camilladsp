@@ -39,6 +39,8 @@ from collections import namedtuple
 import numpy as np
 import pytest
 
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
+
 from .loopback import (
     NOMINAL_SHIFT,
     PLAYBACK,
@@ -89,8 +91,6 @@ SPEED_TOLERANCE = 0.003
 SETTLE_TIMEOUT = 30.0
 # How many times a test is run before a stall card that keeps losing time fails it.
 ATTEMPTS = 3
-EXIT_OK = 0
-EXIT_PROCESSING_ERROR = 102
 STALL_CABLES = {"playback": 0, "capture": 1}
 # The feeder's tone, see the `feeder` fixture, and how close a peak has to come to it.
 RATE = 48000

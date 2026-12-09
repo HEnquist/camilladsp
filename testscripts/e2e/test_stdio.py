@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 
 from conftest import FILE_CAPTURE, FILE_PLAYBACK, SAMPLERATE, sine_samples
+from exitcodes import EXIT_OK
 from swdevices import (
     FORMATS,
     encode,
@@ -33,8 +34,6 @@ from swdevices import (
 )
 
 pytestmark = pytest.mark.stock
-
-EXIT_OK = 0
 
 FRAMES = 4096
 CHANNELS = 2

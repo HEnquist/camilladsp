@@ -16,11 +16,10 @@ and then fails.
 import pytest
 
 from conftest import FILE_CAPTURE, FILE_PLAYBACK
+from exitcodes import EXIT_BAD_CONFIG
 from swdevices import file_playback, raw_capture
 
 pytestmark = pytest.mark.stock
-
-EXIT_BAD_CONFIG = 101
 
 DUMMY_CAPTURE = """  capture:
     type: Dummy

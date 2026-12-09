@@ -11,6 +11,8 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
+
 from .graph import (
     CAPTURE_NODE,
     FEED_NODE,
@@ -28,8 +30,6 @@ from .graph import (
 
 pytestmark = pytest.mark.pipewire
 
-EXIT_OK = 0
-EXIT_PROCESSING_ERROR = 102
 LEVEL_DB = -6.0
 LATE_NODE = "cdsp-e2e-late"
 

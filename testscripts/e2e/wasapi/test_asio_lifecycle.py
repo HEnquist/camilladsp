@@ -9,9 +9,9 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
+
 from .cable import (
-    EXIT_OK,
-    EXIT_PROCESSING_ERROR,
     STEINBERG,
     asio_block,
     wait_for_peak,

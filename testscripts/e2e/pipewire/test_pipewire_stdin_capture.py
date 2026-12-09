@@ -24,11 +24,12 @@ import time
 import numpy as np
 import pytest
 
+from exitcodes import EXIT_OK
+
 from .graph import GROUP, NOMINAL_RATE, PLAYBACK_NODE, SINK_NODE, record
 
 pytestmark = pytest.mark.pipewire
 
-EXIT_OK = 0
 RATE = NOMINAL_RATE
 CHUNKSIZE = 1024
 TARGET_LEVEL = 2 * CHUNKSIZE

@@ -12,6 +12,8 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
+
 from .loopback import (
     CAPTURE,
     CAPTURE_CABLE,
@@ -23,8 +25,6 @@ from .loopback import (
 
 pytestmark = pytest.mark.alsa
 
-EXIT_OK = 0
-EXIT_PROCESSING_ERROR = 102
 RATE = 48000
 LEVEL_DB = -6.0
 

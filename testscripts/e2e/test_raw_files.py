@@ -23,12 +23,10 @@ import numpy as np
 import pytest
 
 from conftest import FILE_CAPTURE, FILE_PLAYBACK, SAMPLERATE, sine_samples
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
 from swdevices import BYTES_PER_SAMPLE, FORMATS, decode, encode, file_playback, raw_capture
 
 pytestmark = pytest.mark.stock
-
-EXIT_OK = 0
-EXIT_PROCESSING_ERROR = 102
 
 FRAMES = 4096
 CHANNELS = 2
