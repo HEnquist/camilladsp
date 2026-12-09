@@ -284,7 +284,17 @@ See [CHANGELOG.md](CHANGELOG.md) for the short version.
   On Alsa, the drain call returned at once since the playback device is opened in non-blocking
   mode. On PipeWire, the stream is now drained with PipeWire's own drain call.
 
+### Exit codes
+- Without `--wait`, CamillaDSP exits once the processing session ends, whatever ended it.
+  A device error or a sample rate change went the same way as a normal end of stream,
+  and the process exited with code 0. The stop reason is lost with the process,
+  so a supervisor could not tell a failed session from one that finished.
+  A session that stops on an error now gives exit code 102, as the readme says.
+
 ### Alsa
+- A stream that ended while the playback device was stalled was reported as finished normally,
+  with stop reason `Done`, although what was left in the device buffer was never played.
+  It is now a playback error. This applies to both Alsa backends.
 - After a capture overrun, the capture device is now started right after it is prepared.
   It was previously left prepared until a poll timed out, so capture delivered nothing in between.
   On a USB device using implicit feedback, capture and playback share an endpoint,

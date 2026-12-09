@@ -11,6 +11,8 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK
+
 # The base config has no silence detection, since most tests should not have any. These
 # settings switch it on for the ones that do.
 SILENCE_SETTINGS = {
@@ -90,7 +92,7 @@ def test_exit_while_stalled_is_prompt(control_cdsp):
     cdsp.capture_control.set("stall", 1)
     cdsp.poll_until("GetState", "Stalled")
     started = time.monotonic()
-    assert cdsp.exit() == 0
+    assert cdsp.exit() == EXIT_OK
     assert time.monotonic() - started < 5.0
 
 
@@ -112,7 +114,7 @@ def test_a_stalled_playback_pins_its_buffer_level(control_cdsp):
     assert cdsp.playback_control.get_int("frames") > consumed
     assert cdsp.send("GetState") == "Running"
     started = time.monotonic()
-    assert cdsp.exit() == 0
+    assert cdsp.exit() == EXIT_OK
     assert time.monotonic() - started < 5.0
 
 

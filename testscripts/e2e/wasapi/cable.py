@@ -32,6 +32,8 @@ import threading
 
 import numpy as np
 
+from exitcodes import EXIT_OK
+
 RATE = 48000
 CHANNELS = 2
 DRIVER = "(VB-Audio Virtual Cable)"
@@ -214,7 +216,6 @@ def assert_tone(data, rate=RATE, level_db=LEVEL_DB, freq=TONE_HZ, skip=0.5):
 
 # Helpers for the tests, shared between the WASAPI and ASIO files.
 
-EXIT_OK = 0
 # F32_LE on stdout.
 FRAME_BYTES = CHANNELS * 4
 

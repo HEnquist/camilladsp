@@ -10,8 +10,9 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
+
 from .cable import (
-    EXIT_OK,
     SIXTEEN,
     capture_endpoint,
     opens_exclusive,
@@ -94,6 +95,17 @@ def test_a_device_that_does_not_exist(start_cdsp, win_config, feeder, side):
     reason = wait_for_stop(cdsp)
     assert list(reason) == ["CaptureError" if side == "capture" else "PlaybackError"]
     assert cdsp.exit() == EXIT_OK
+
+
+@pytest.mark.parametrize("side", ["capture", "playback"])
+def test_a_device_that_does_not_exist_without_wait_exits_with_an_error(
+    spawn_cdsp, win_config, feeder, side
+):
+    """Without `--wait` the failure is what the exit code says, issue #602."""
+    feeder()
+    missing = wasapi_block(side, "No Such Device")
+    process, _ = spawn_cdsp(config=win_config(direction=side, **{side: missing}))
+    assert process.wait(timeout=20) == EXIT_PROCESSING_ERROR
 
 
 def test_exclusive_playback_holds_the_endpoint_and_lets_it_go(start_cdsp, win_config):

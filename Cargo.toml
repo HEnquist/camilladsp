@@ -63,7 +63,7 @@ name = "camilladsp"
 path = "src/bin.rs"
 
 [target.'cfg(target_os="linux")'.dependencies]
-alsa = "0.12.1"
+alsa = "0.12.2"
 alsa-sys = "0.6.1"
 nix = { version = "0.32", features = ["poll", "signal"] }
 # The v0_3_44 feature unlocks the key constants added up to PipeWire 0.3.44, of which we need

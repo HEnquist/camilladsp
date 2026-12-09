@@ -12,6 +12,8 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
+
 from .loopback import (
     CAPTURE,
     CAPTURE_CABLE,
@@ -23,7 +25,6 @@ from .loopback import (
 
 pytestmark = pytest.mark.alsa
 
-EXIT_OK = 0
 RATE = 48000
 LEVEL_DB = -6.0
 
@@ -165,6 +166,16 @@ def test_a_device_that_does_not_exist(start_cdsp, alsa_config, feeder, side, dev
     reason = wait_for_stop(cdsp)
     assert list(reason) == ["CaptureError" if side == "capture" else "PlaybackError"]
     assert cdsp.exit() == EXIT_OK
+
+
+@pytest.mark.parametrize("side", ["capture", "playback"])
+def test_a_device_that_does_not_exist_without_wait_exits_with_an_error(
+    spawn_cdsp, alsa_config, feeder, side
+):
+    """Without `--wait` the failure is what the exit code says, issue #602."""
+    feeder()
+    process, _ = spawn_cdsp(config=alsa_config(**{f"{side}_device": "hw:NoSuchCard"}))
+    assert process.wait(timeout=20) == EXIT_PROCESSING_ERROR
 
 
 def test_a_busy_capture_device(start_cdsp, alsa_config, feeder, holder):

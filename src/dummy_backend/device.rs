@@ -595,6 +595,13 @@ fn playback_loop(
                 rate_reporter.interrupt();
             }
             Ok(AudioMessage::EndOfStream) => {
+                // A stalled device never plays the end of the stream, so the stream did
+                // not end normally, as at `src/alsa_backend/device.rs:740`.
+                if params.control.stalled() {
+                    let message = "Dummy playback device was stalled at the end of the stream";
+                    error!("{message}");
+                    break StatusMessage::PlaybackError(message.to_string());
+                }
                 break StatusMessage::PlaybackDone;
             }
             Err(err) => {

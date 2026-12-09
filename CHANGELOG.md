@@ -53,6 +53,8 @@ Bugfixes:
 - Alsa: playback resumes at the target level after the device stalls, such as a UAC2 gadget.
 - Alsa, CoreAudio, PipeWire, Wasapi and ASIO: playback finishes the buffered audio at the end of a
   stream.
+- Without `--wait`, a session that stops on an error exits with code 102 instead of 0.
+- Alsa: a stream that ends while the playback device is stalled is a playback error, not `Done`.
 - All audio backends: the level comes back to the target right after a gap in the data,
   instead of staying high for 30 s or more.
 - Alsa, threaded backend: many fixes for stalls, pauses and rate adjust,

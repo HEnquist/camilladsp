@@ -64,6 +64,19 @@ pub struct EngineConfig {
     pub ws_pass: Option<String>,
 }
 
+/// Whether a session that stopped for `stop_reason` ended in an error rather than
+/// running out of audio or being stopped.
+fn is_error(stop_reason: &StopReason) -> bool {
+    match stop_reason {
+        StopReason::None | StopReason::Done => false,
+        StopReason::CaptureError(_)
+        | StopReason::PlaybackError(_)
+        | StopReason::UnknownError(_)
+        | StopReason::CaptureFormatChange(_)
+        | StopReason::PlaybackFormatChange(_) => true,
+    }
+}
+
 /// Stop the pipeline after a fatal device event, record the stop reason, clear
 /// the active config, and return [`ExitState::Restart`].
 fn fail_and_restart(
@@ -430,6 +443,15 @@ pub fn run_engine(engine_params: EngineConfig, logger: flexi_logger::LoggerHandl
             }
             if !wait && !has_commands {
                 if !has_config {
+                    // The stop reason goes with the process, so the exit code is the
+                    // only way left to tell a supervisor whether the session failed.
+                    let stop_reason = status_structs.status.read().stop_reason.clone();
+                    if is_error(&stop_reason) {
+                        debug!(
+                            "Wait mode is disabled, and the session ended with {stop_reason:?}. Exiting."
+                        );
+                        return EXIT_PROCESSING_ERROR;
+                    }
                     debug!(
                         "Wait mode is disabled, there are no queued commands, and no new config. Exiting."
                     );

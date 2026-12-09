@@ -21,8 +21,7 @@ import time
 import pytest
 
 from conftest import SAMPLERATE, read_raw
-
-EXIT_OK = 0
+from exitcodes import EXIT_OK
 
 # Long enough that waiting it out is unmistakable in the numbers below, and short enough
 # that a test which does wait it out still finishes inside the global timeout.

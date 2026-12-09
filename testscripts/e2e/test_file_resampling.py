@@ -16,11 +16,10 @@ import numpy as np
 import pytest
 
 from conftest import FILE_CAPTURE, FILE_PLAYBACK
+from exitcodes import EXIT_OK
 from swdevices import QUEUELIMIT, encode, file_playback, raw_capture, resampling
 
 pytestmark = pytest.mark.stock
-
-EXIT_OK = 0
 
 CHANNELS = 2
 LEVEL_DB = -6.0

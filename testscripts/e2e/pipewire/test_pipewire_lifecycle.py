@@ -11,6 +11,8 @@ import time
 
 import pytest
 
+from exitcodes import EXIT_OK, EXIT_PROCESSING_ERROR
+
 from .graph import (
     CAPTURE_NODE,
     FEED_NODE,
@@ -28,7 +30,6 @@ from .graph import (
 
 pytestmark = pytest.mark.pipewire
 
-EXIT_OK = 0
 LEVEL_DB = -6.0
 LATE_NODE = "cdsp-e2e-late"
 
@@ -158,3 +159,32 @@ def test_the_process_exits_cleanly_while_audio_is_flowing(start_cdsp, pw_config,
     assert time.monotonic() - started < 5.0
     wait_for_node(CAPTURE_NODE, present=False)
     wait_for_node(PLAYBACK_NODE, present=False)
+
+
+# A socket name nobody listens on. `PIPEWIRE_REMOTE` points the client library at it, so
+# connecting to the daemon fails the way it does when PipeWire is not running.
+NO_DAEMON = "cdsp-e2e-no-daemon"
+
+
+def test_a_daemon_that_does_not_answer_is_a_device_error(start_cdsp, pw_config, monkeypatch):
+    """PipeWire has no missing device to fail on, so a missing daemon stands in for one.
+
+    A missing target is waited for rather than refused, see above. Set after the
+    fixtures, which need the real daemon for their checks and the null sinks.
+    """
+    config = pw_config()
+    monkeypatch.setenv("PIPEWIRE_REMOTE", NO_DAEMON)
+    cdsp = start_cdsp(config=config, extra_args=["--wait"], wait_for_running=False)
+    reason = cdsp.poll_until_true("GetStopReason", lambda value: value != "None")
+    assert list(reason)[0] in ("CaptureError", "PlaybackError")
+    assert cdsp.exit() == EXIT_OK
+
+
+def test_a_daemon_that_does_not_answer_without_wait_exits_with_an_error(
+    spawn_cdsp, pw_config, monkeypatch
+):
+    """Without `--wait` the failure is what the exit code says, issue #602."""
+    config = pw_config()
+    monkeypatch.setenv("PIPEWIRE_REMOTE", NO_DAEMON)
+    process, _ = spawn_cdsp(config=config)
+    assert process.wait(timeout=20) == EXIT_PROCESSING_ERROR
