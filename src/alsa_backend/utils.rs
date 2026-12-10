@@ -15,27 +15,28 @@
 // <https://www.gnu.org/licenses/> and <https://www.mozilla.org/MPL/2.0/>.
 
 use crate::config::{AlsaSampleFormat, BinarySampleFormat};
-use crate::{CaptureStatus, PlaybackStatus, PrcFmt, Res, StatusMessage};
+use crate::{CaptureStatus, PlaybackStatus, Res, StatusMessage};
 use alsa::card::Iter;
-use alsa::ctl::{Ctl, DeviceIter, ElemId, ElemIface, ElemType, ElemValue};
+use alsa::ctl::{Ctl, ElemId, ElemIface, ElemType, ElemValue, PcmDeviceIter};
 use alsa::device_name::HintIter;
 use alsa::hctl::{Elem, HCtl};
-use alsa::pcm::{Format, HwParams};
+use alsa::pcm::{Format, Frames, HwParams, State};
 use alsa::{Card, Direction};
 use alsa_sys;
 use nix::errno::Errno;
 use parking_lot::RwLock;
 use std::ffi::CString;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ProcessingParameters;
 
-const STANDARD_RATES: [u32; 17] = [
-    5512, 8000, 11025, 16000, 22050, 32000, 44100, 48000, 64000, 88200, 96000, 176400, 192000,
-    352800, 384000, 705600, 768000,
-];
+use crate::STANDARD_RATES;
+
+const CHANNEL_LIST_LIMIT: u32 = 32;
+const CAPABILITY_PROBE_CHANNEL_LIMIT: u32 = 128;
 
 #[derive(Debug)]
 pub enum SupportedValues {
@@ -46,14 +47,16 @@ pub enum SupportedValues {
 pub struct CaptureParams {
     pub channels: usize,
     pub sample_format: BinarySampleFormat,
-    pub silence_timeout: PrcFmt,
-    pub silence_threshold: PrcFmt,
+    pub silence_timeout: f64,
+    pub silence_threshold: f64,
     pub chunksize: usize,
     pub store_bytes_per_sample: usize,
     pub bytes_per_frame: usize,
     pub samplerate: usize,
     pub capture_samplerate: usize,
     pub async_src: bool,
+    /// Rate adjust is enabled, and needs to know when each chunk was captured.
+    pub rate_adjust: bool,
     pub capture_status: Arc<RwLock<CaptureStatus>>,
     pub stop_on_rate_change: bool,
     pub rate_measure_interval: f32,
@@ -69,8 +72,10 @@ pub struct PlaybackParams {
     pub target_level: usize,
     pub adjust_period: f32,
     pub adjust_enabled: bool,
+    pub trim_backlog: bool,
     pub sample_format: BinarySampleFormat,
     pub playback_status: Arc<RwLock<PlaybackStatus>>,
+    pub processing_params: Arc<ProcessingParameters>,
     pub bytes_per_frame: usize,
     pub samplerate: usize,
     pub chunksize: usize,
@@ -97,9 +102,10 @@ pub fn get_card_names(card: &Card, input: bool, names: &mut Vec<(String, String)
     let cardinfo = ctl.card_info()?;
     let card_id = cardinfo.get_id()?;
     let card_name = cardinfo.get_name()?;
-    for device in DeviceIter::new(&ctl) {
+    for device in PcmDeviceIter::new(&ctl) {
+        let device = device?;
         // Read info from Ctl
-        let pcm_info = ctl.pcm_info(device as u32, 0, dir)?;
+        let pcm_info = ctl.pcm_info(device, 0, dir)?;
 
         // Read PCM name
         let pcm_name = pcm_info.get_name()?.to_string();
@@ -107,7 +113,7 @@ pub fn get_card_names(card: &Card, input: bool, names: &mut Vec<(String, String)
         // Loop through subdevices and get their names
         let subdevs = pcm_info.get_subdevices_count();
         for subdev in 0..subdevs {
-            let pcm_info = ctl.pcm_info(device as u32, subdev, dir)?;
+            let pcm_info = ctl.pcm_info(device, subdev, dir)?;
             // Build the full device id
             let subdevice_id = format!("hw:{card_id},{device},{subdev}").to_string();
 
@@ -162,6 +168,96 @@ pub fn list_device_names(input: bool) -> Vec<(String, String)> {
     hw_names
 }
 
+pub fn get_device_capabilities(
+    device_name: &str,
+    input: bool,
+) -> Result<crate::AudioDeviceDescriptor, crate::DeviceError> {
+    let direction = if input {
+        Direction::Capture
+    } else {
+        Direction::Playback
+    };
+
+    let pcm = match alsa::PCM::new(device_name, direction, false) {
+        Ok(p) => p,
+        Err(e) => {
+            let errno = Errno::from_raw(e.errno());
+            return Err(match errno {
+                Errno::EBUSY => crate::DeviceError::DeviceBusy(device_name.to_string()),
+                Errno::ENOENT | Errno::ENODEV => {
+                    crate::DeviceError::DeviceNotFound(device_name.to_string())
+                }
+                _ => crate::DeviceError::Other(format!("{e}")),
+            });
+        }
+    };
+
+    let hwp = HwParams::any(&pcm).map_err(|err| {
+        crate::DeviceError::Other(format!(
+            "Failed to query ALSA hardware parameters for '{device_name}': {err}"
+        ))
+    })?;
+    let channel_values =
+        supported_channel_values(&hwp, CAPABILITY_PROBE_CHANNEL_LIMIT).map_err(|err| {
+            crate::DeviceError::Other(format!(
+                "Failed to query ALSA channel limits for '{device_name}': {err}"
+            ))
+        })?;
+
+    let mut channel_capabilities = Vec::new();
+    for channels in channel_values {
+        let mut samplerates = Vec::new();
+        if let Ok(hwp_ch) = HwParams::any(&pcm)
+            && hwp_ch.set_channels(channels).is_ok()
+            && let Ok(rates_values) = list_samplerates(&hwp_ch)
+        {
+            let rates = match rates_values {
+                SupportedValues::Discrete(r) => r,
+                SupportedValues::Range(min, max) => STANDARD_RATES
+                    .iter()
+                    .filter(|&&r| r >= min && r <= max)
+                    .copied()
+                    .collect(),
+            };
+
+            for rate in rates {
+                let mut formats = Vec::new();
+                if let Ok(hwp_rate) = HwParams::any(&pcm)
+                    && hwp_rate.set_channels(channels).is_ok()
+                    && hwp_rate.set_rate(rate, alsa::ValueOr::Nearest).is_ok()
+                    && hwp_rate.get_rate().ok() == Some(rate)
+                    && let Ok(supported_formats) = list_formats(&hwp_rate)
+                {
+                    for fmt in supported_formats {
+                        formats.push(alsa_format_to_str(fmt).to_string());
+                    }
+                }
+                if !formats.is_empty() {
+                    samplerates.push(crate::SamplerateCapability {
+                        samplerate: rate as usize,
+                        formats,
+                    });
+                }
+            }
+        }
+        if !samplerates.is_empty() {
+            channel_capabilities.push(crate::ChannelCapability {
+                channels: channels as usize,
+                samplerates,
+            });
+        }
+    }
+
+    Ok(crate::AudioDeviceDescriptor {
+        name: device_name.to_string(),
+        description: device_name.to_string(), // In ALSA we only have device_name as name
+        capability_sets: vec![crate::DeviceCapabilitySet {
+            mode: crate::CapabilityMode::Unified,
+            capabilities: channel_capabilities,
+        }],
+    })
+}
+
 pub fn state_desc(state: u32) -> String {
     match state {
         alsa_sys::SND_PCM_STATE_OPEN => "SND_PCM_STATE_OPEN, Open".to_string(),
@@ -184,6 +280,50 @@ pub fn state_desc(state: u32) -> String {
         }
         _ => format!("Unknown state with number {state}"),
     }
+}
+
+/// The playback error for a stream that ends while the device is stalled.
+/// What is left in the buffer is never played, so the stream did not end normally.
+pub const STALLED_AT_END_OF_STREAM: &str =
+    "Playback device was stalled at the end of the stream, the end was not played";
+
+/// A non-blocking drain can return EAGAIN while the device still has audio to play.
+pub fn drain_playback(pcmdevice: &alsa::PCM, samplerate: usize, cancelled: &AtomicBool) -> Res<()> {
+    let (buffer_frames, _) = pcmdevice.get_params()?;
+    let timeout = Duration::from_secs_f64(buffer_frames as f64 / samplerate as f64)
+        + Duration::from_millis(200);
+    let mut last_progress = Instant::now();
+    let mut lowest_delay = Frames::MAX;
+    while !cancelled.load(Ordering::Relaxed) && !crate::SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
+        let status = pcmdevice.status()?;
+        let state = status.get_state();
+        if state == State::Setup {
+            return Ok(());
+        }
+        if state != State::Draining {
+            match pcmdevice.drain() {
+                Err(err) if err.errno() == Errno::EAGAIN as i32 => (),
+                result => return result.map_err(Into::into),
+            }
+            // Non-blocking dshare stays prepared if empty, or underruns after its last frame.
+            if matches!(state, State::Prepared | State::XRun)
+                && status.get_avail() >= buffer_frames as Frames
+            {
+                return Ok(());
+            }
+        }
+        // The actual playback clock can run slower than the configured rate.
+        let delay = status.get_delay();
+        if matches!(state, State::Running | State::Draining) && delay < lowest_delay {
+            lowest_delay = delay;
+            last_progress = Instant::now();
+        }
+        if last_progress.elapsed() >= timeout {
+            return Err("Timed out draining Alsa playback".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
 
 pub fn recover_suspended_pcm(pcmdevice: &alsa::PCM, direction: &str) -> Res<()> {
@@ -219,6 +359,68 @@ pub fn recover_suspended_pcm(pcmdevice: &alsa::PCM, direction: &str) -> Res<()> 
     Ok(())
 }
 
+/// Make sure a capture device is running.
+/// Recover it after an overrun or a suspend, and start it if it is not running.
+pub fn ensure_capture_running(pcmdevice: &alsa::PCM) -> Res<()> {
+    let capture_state = pcmdevice.state_raw();
+    if capture_state == alsa_sys::SND_PCM_STATE_XRUN as i32 {
+        warn!("Prepare capture device");
+        restart_capture_pcm(pcmdevice)
+    } else if capture_state == alsa_sys::SND_PCM_STATE_SUSPENDED as i32 {
+        resume_capture_pcm(pcmdevice)
+    } else if capture_state < 0 {
+        // This should never happen but sometimes does anyway,
+        // for example if a USB device is unplugged.
+        error!(
+            "Alsa snd_pcm_state() of capture device returned an unexpected error: {capture_state}"
+        );
+        Err(Box::new(Errno::from_raw(-capture_state)))
+    } else if capture_state != alsa_sys::SND_PCM_STATE_RUNNING as i32 {
+        debug!(
+            "Starting capture from state: {}",
+            state_desc(capture_state as u32)
+        );
+        pcmdevice.start()?;
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
+/// Prepare a capture device after an overrun and start it again.
+/// A prepared capture device does not start by itself before it is read,
+/// and polling it just times out, so it must be started explicitly.
+pub fn restart_capture_pcm(pcmdevice: &alsa::PCM) -> Res<()> {
+    trace!("snd_pcm_prepare");
+    pcmdevice.prepare()?;
+    pcmdevice.start()?;
+    Ok(())
+}
+
+/// Resume a suspended capture device, and start it again unless the resume already did.
+pub fn resume_capture_pcm(pcmdevice: &alsa::PCM) -> Res<()> {
+    recover_suspended_pcm(pcmdevice, "Capture")?;
+    if pcmdevice.state_raw() != alsa_sys::SND_PCM_STATE_RUNNING as i32 {
+        pcmdevice.start()?;
+    }
+    Ok(())
+}
+
+/// When the capture device captured the last frame read from it so far.
+/// That is now, less the frames it has captured since, which are waiting to be read.
+/// Gives now if the device can not tell.
+pub fn capture_time(pcmdevice: &alsa::PCM, samplerate: usize) -> Instant {
+    let now = Instant::now();
+    pcmdevice
+        .avail()
+        .ok()
+        .filter(|avail| *avail > 0)
+        .and_then(|avail| {
+            now.checked_sub(Duration::from_secs_f64(avail as f64 / samplerate as f64))
+        })
+        .unwrap_or(now)
+}
+
 pub fn list_samplerates(hwp: &HwParams) -> Res<SupportedValues> {
     let min_rate = hwp.get_rate_min()?;
     let max_rate = hwp.get_rate_max()?;
@@ -249,34 +451,69 @@ pub fn list_samplerates_as_text(hwp: &HwParams) -> String {
     }
 }
 
-pub fn list_nbr_channels(hwp: &HwParams) -> Res<(u32, u32, Vec<u32>)> {
+fn supported_channel_values(hwp: &HwParams, limit: u32) -> Res<Vec<u32>> {
     let min_channels = hwp.get_channels_min()?;
     let max_channels = hwp.get_channels_max()?;
     if min_channels == max_channels {
-        return Ok((min_channels, max_channels, vec![min_channels]));
+        return Ok(vec![min_channels]);
     }
 
-    let mut check_max = max_channels;
-    if check_max > 32 {
-        check_max = 32;
-    }
+    let check_max = max_channels.min(limit);
 
-    let mut channels = Vec::with_capacity(check_max as usize);
+    let mut channels = Vec::with_capacity((check_max - min_channels + 1) as usize);
     for chan in min_channels..=check_max {
         if hwp.test_channels(chan).is_ok() {
             channels.push(chan);
         }
     }
     channels.shrink_to_fit();
+    Ok(channels)
+}
+
+pub fn list_nbr_channels(hwp: &HwParams) -> Res<(u32, u32, Vec<u32>)> {
+    let min_channels = hwp.get_channels_min()?;
+    let max_channels = hwp.get_channels_max()?;
+    let channels = supported_channel_values(hwp, CHANNEL_LIST_LIMIT)?;
     Ok((min_channels, max_channels, channels))
 }
 
 pub fn list_channels_as_text(hwp: &HwParams) -> String {
-    let supported_channels_res = list_nbr_channels(hwp);
-    if let Ok((min_ch, max_ch, ch_list)) = supported_channels_res {
-        format!("supported channels, min: {min_ch}, max: {max_ch}, list: {ch_list:?}")
-    } else {
-        "failed checking supported channels".to_string()
+    let min_ch = match hwp.get_channels_min() {
+        Ok(value) => value,
+        Err(_) => return "failed checking supported channels".to_string(),
+    };
+    let max_ch = match hwp.get_channels_max() {
+        Ok(value) => value,
+        Err(_) => return "failed checking supported channels".to_string(),
+    };
+
+    if min_ch == max_ch {
+        return format!("supported channels: exactly {min_ch}");
+    }
+
+    match supported_channel_values(hwp, CHANNEL_LIST_LIMIT) {
+        Ok(ch_list) => {
+            let omitted_note = if CHANNEL_LIST_LIMIT < max_ch {
+                format!(", channel counts above {CHANNEL_LIST_LIMIT} omitted")
+            } else {
+                String::new()
+            };
+            format!(
+                "supported channels: discrete values {ch_list:?} (reported min: {min_ch}, max: {max_ch}{omitted_note})"
+            )
+        }
+        Err(_) => "failed checking supported channels".to_string(),
+    }
+}
+
+pub fn alsa_format_to_str(fmt: AlsaSampleFormat) -> &'static str {
+    match fmt {
+        AlsaSampleFormat::S16_LE => "S16_LE",
+        AlsaSampleFormat::S24_3_LE => "S24_3_LE",
+        AlsaSampleFormat::S24_4_LE => "S24_4_LE",
+        AlsaSampleFormat::S32_LE => "S32_LE",
+        AlsaSampleFormat::F32_LE => "F32_LE",
+        AlsaSampleFormat::F64_LE => "F64_LE",
     }
 }
 
@@ -344,7 +581,11 @@ pub struct ElemData<'a> {
     numid: u32,
 }
 
-impl ElemData<'_> {
+impl<'a> ElemData<'a> {
+    pub fn into_element(self) -> Elem<'a> {
+        self.element
+    }
+
     pub fn read_as_int(&self) -> Option<i32> {
         self.element
             .read()

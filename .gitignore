@@ -1,6 +1,5 @@
 /target
 **/*.rs.bk
-Cargo.lock
 *.raw
 *.wav
 default_config.yml
@@ -11,3 +10,7 @@ coeffs/
 .venv
 *.csv
 *.exe
+# Python bytecode and pytest caches from the test scripts
+__pycache__/
+.pytest_cache/
+.vscode/
