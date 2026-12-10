@@ -36,6 +36,7 @@ Changes:
 - CoreAudio: the audio threads join the audio workgroup of the device, for a much lower CPU load
   on Apple silicon (macOS 11 and later).
 - CoreAudio: the device buffer size follows `chunksize`, for lower latency with small chunks.
+- `Cargo.lock` is included in the repository, for reproducible builds.
 
 Bugfixes:
 - Prevent high RACE CPU use when its output decays to silence.

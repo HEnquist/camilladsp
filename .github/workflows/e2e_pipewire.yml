@@ -64,7 +64,7 @@ jobs:
           key: pipewire
 
       - name: Build
-        run: cargo build --profile e2e --features pipewire-backend
+        run: cargo build --locked --profile e2e --features pipewire-backend
 
       # The daemons outlive this step, and the two variables are what every later step
       # needs to find them.
