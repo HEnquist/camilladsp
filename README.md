@@ -2235,6 +2235,15 @@ The available types are:
 
   Defined by frequency, `freq` and filter `order`.
 
+* BesselHighpass & BesselLowpass
+
+  Defined by frequency, `freq` and filter `order`.
+  The `freq` is the -3 dB point. The Bessel filters have maximally flat group delay.
+
+  Note, the order must be between 1 and 20.
+  A Bessel lowpass and highpass at the same `freq` do not sum flat,
+  so using them as a crossover pair requires offsetting the frequencies or tuning by measurement.
+
 * LinkwitzRileyHighpass & LinkwitzRileyLowpass
 
   Defined by frequency, `freq` and filter `order`.
