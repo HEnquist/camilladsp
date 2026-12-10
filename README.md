@@ -440,8 +440,10 @@ If possible, it's recommended to use a pre-built binary on these systems.
 - Build with standard options: ```cargo build --release```
 - - see below for other options
 - The binary is now available at ./target/release/camilladsp
-- Optionally install with `cargo install --path .`
+- Optionally install with `cargo install --locked --path .`
 - - Note: the `install` command takes the same options for features as the `build` command.
+- - Note: without `--locked`, `cargo install` ignores `Cargo.lock` and uses the newest compatible
+    versions of the dependencies, instead of the ones the release was tested with.
 
 ## Customized build
 All the available options, or "features" are:
@@ -461,7 +463,7 @@ Example: You want `pipewire-backend` and `debug`:
 ```
 cargo build --release --features pipewire-backend,debug
 (or)
-cargo install --path . --features pipewire-backend,debug
+cargo install --locked --path . --features pipewire-backend,debug
 ```
 
 ### Sample precision

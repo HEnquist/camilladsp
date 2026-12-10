@@ -53,23 +53,23 @@ jobs:
         run: sudo apt-get install openssl libssl-dev -y
 
       - name: Run cargo check
-        run: cargo check
+        run: cargo check --locked
 
       - name: Run cargo test with all supported backends
-        run: cargo test --workspace --features pipewire-backend
+        run: cargo test --locked --workspace --features pipewire-backend
 
       - name: Run cargo test with all optional features
-        run: cargo test --workspace --features debug,secure-websocket
+        run: cargo test --locked --workspace --features debug,secure-websocket
 
       # The sample precision is a rustc cfg, not a Cargo feature, so it is not
       # covered by --features or --all-features and needs its own run.
       - name: Run cargo test with f32 sample precision
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
         env:
           RUSTFLAGS: --cfg camillafloat_f32
 
       - name: Run cargo clippy with f32 sample precision
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
         env:
           RUSTFLAGS: --cfg camillafloat_f32
 
@@ -77,18 +77,18 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run cargo clippy
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --locked --workspace -- -D warnings
 
       # The ws_docs test needs the utoipa feature, so the plain cargo test skips it.
       - name: Check that websocket.md and websocket_schema.json are up to date
-        run: cargo test -p camilladsp-schema --features utoipa --test ws_docs
+        run: cargo test --locked -p camilladsp-schema --features utoipa --test ws_docs
 
       # camilladsp never enables the utoipa feature, so the schema crate needs
       # its own run with it.
       - name: Run cargo test and clippy for the schema with OpenAPI schemas
         run: |
-          cargo test -p camilladsp-schema --features utoipa
-          cargo clippy -p camilladsp-schema --all-targets --features utoipa -- -D warnings
+          cargo test --locked -p camilladsp-schema --features utoipa
+          cargo clippy --locked -p camilladsp-schema --all-targets --features utoipa -- -D warnings
 
   # Builds the crates the way crates.io would get them, from the files in the
   # include list only. Packaging the whole workspace also checks that the
@@ -112,7 +112,36 @@ jobs:
         run: sudo apt-get install libasound2-dev -y
 
       - name: Run cargo package
-        run: cargo package --workspace
+        run: cargo package --locked --workspace
+
+  # The other jobs build with the versions in Cargo.lock. Users who build with
+  # cargo install, and packagers who refresh the lockfile, get the newest
+  # semver compatible versions instead. Checking without the lockfile catches a
+  # new dependency release that breaks the build before they run into it.
+  check_latest_deps:
+    name: Check with the latest dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v5
+
+      - name: Update package list
+        run: sudo apt-get update
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Alsa, PipeWire, D-Bus and OpenSSL development files
+        run: sudo apt-get install libasound2-dev libpipewire-0.3-dev libdbus-1-dev libssl-dev -y
+
+      - name: Remove the lockfile
+        run: rm Cargo.lock
+
+      - name: Run cargo check with all features
+        run: cargo check --workspace --all-targets --features pipewire-backend,debug,secure-websocket
+
+      - name: Run cargo check for the schema with OpenAPI schemas
+        run: cargo check -p camilladsp-schema --all-targets --features utoipa
 
   check_test_aarch64:
     name: Check and test Linux arm 64bit
@@ -138,20 +167,20 @@ jobs:
         run: sudo apt-get install libasound2-dev -y
 
       - name: Run cargo check
-        run: cargo check
+        run: cargo check --locked
 
       - name: Run cargo test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       # The NEON kernels exist in both precisions, so this is the runner that
       # covers the f32 SIMD convolution path end to end.
       - name: Run cargo test with f32 sample precision
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
         env:
           RUSTFLAGS: --cfg camillafloat_f32
 
       - name: Run cargo clippy with f32 sample precision
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
         env:
           RUSTFLAGS: --cfg camillafloat_f32
 
@@ -159,7 +188,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run cargo clippy
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --locked --workspace -- -D warnings
 
   # Cross compiled in a Debian container rather than with the `cross` tool.
   # Debian serves armhf from the normal archive, so enabling the armhf
@@ -197,10 +226,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run cargo check
-        run: cargo check --target armv7-unknown-linux-gnueabihf
+        run: cargo check --locked --target armv7-unknown-linux-gnueabihf
 
       - name: Run cargo test for arm
-        run: cargo test --workspace --target armv7-unknown-linux-gnueabihf
+        run: cargo test --locked --workspace --target armv7-unknown-linux-gnueabihf
 
   check_test_and_lint_windows:
     name: Check and test Windows
@@ -217,16 +246,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run cargo check
-        run: cargo check
+        run: cargo check --locked
 
       - name: Run cargo test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Run cargo fmt
         run: cargo fmt --all -- --check
 
       - name: Run cargo clippy
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --locked --workspace -- -D warnings
 
   check_test_macos:
     name: Check and test macOS Intel
@@ -241,10 +270,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run cargo check
-        run: cargo check
+        run: cargo check --locked
 
       - name: Run cargo test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
   check_test_and_lint_macos_arm:
     name: Check and test macOS Arm
@@ -261,16 +290,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run cargo check
-        run: cargo check
+        run: cargo check --locked
 
       - name: Run cargo test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Run cargo fmt
         run: cargo fmt --all -- --check
 
       - name: Run cargo clippy
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --locked --workspace -- -D warnings
 
 
 

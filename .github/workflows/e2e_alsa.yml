@@ -116,7 +116,7 @@ jobs:
           key: ${{ matrix.backend }}
 
       - name: Build
-        run: cargo build --profile e2e ${{ matrix.features }}
+        run: cargo build --locked --profile e2e ${{ matrix.features }}
 
       - name: Check the guest kernel has the modules
         run: |

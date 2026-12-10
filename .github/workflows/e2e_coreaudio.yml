@@ -70,7 +70,7 @@ jobs:
 
       # No --features, the CoreAudio backend is in every macOS build.
       - name: Build
-        run: cargo build --profile e2e
+        run: cargo build --locked --profile e2e
 
       - name: Install Python
         uses: actions/setup-python@v6

@@ -51,7 +51,7 @@ jobs:
         run: sudo apt-get install libasound2-dev -y
 
       - name: Build with Alsa only
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Compress
         run: tar -zcvf camilladsp.tar.gz -C target/release camilladsp --owner=0 --group=0 --numeric-owner
@@ -76,7 +76,7 @@ jobs:
         run: DEBIAN_FRONTEND="noninteractive" sudo apt-get install libpipewire-0.3-dev libdbus-1-dev -y
 
       - name: Build with PipeWire
-        run: cargo build --release --features pipewire-backend
+        run: cargo build --locked --release --features pipewire-backend
 
       - name: Compress binary with PipeWire
         run: tar -zcvf camilladsp-pipewire.tar.gz -C target/release camilladsp --owner=0 --group=0 --numeric-owner
@@ -119,7 +119,7 @@ jobs:
         run: sudo apt-get install libasound2-dev -y
 
       - name: Build with Alsa only
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Compress
         run: tar -zcvf camilladsp.tar.gz -C target/release camilladsp --owner=0 --group=0 --numeric-owner
@@ -144,7 +144,7 @@ jobs:
         run: DEBIAN_FRONTEND="noninteractive" sudo apt-get install libpipewire-0.3-dev libdbus-1-dev -y
 
       - name: Build with PipeWire
-        run: cargo build --release --features pipewire-backend
+        run: cargo build --locked --release --features pipewire-backend
 
       - name: Compress binary with PipeWire
         run: tar -zcvf camilladsp-pipewire.tar.gz -C target/release camilladsp --owner=0 --group=0 --numeric-owner
@@ -195,7 +195,7 @@ jobs:
           targets: armv7-unknown-linux-gnueabihf
 
       - name: Build
-        run: cargo build --release --target armv7-unknown-linux-gnueabihf
+        run: cargo build --locked --release --target armv7-unknown-linux-gnueabihf
         env:
           RUSTFLAGS: "-C target-feature=+neon"
 
@@ -230,7 +230,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Compress
         run: powershell Compress-Archive target/release/camilladsp.exe camilladsp.zip
@@ -263,7 +263,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Compress
         run: tar -zcvf camilladsp.tar.gz -C target/release camilladsp
@@ -297,7 +297,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Compress
         run: tar -zcvf camilladsp.tar.gz -C target/release camilladsp
@@ -378,9 +378,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Publish dry run
         if: github.event_name == 'push'
-        run: cargo publish --workspace --dry-run
+        run: cargo publish --locked --workspace --dry-run
       - name: Publish
         if: github.event_name == 'release'
-        run: cargo publish --workspace
+        run: cargo publish --locked --workspace
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
