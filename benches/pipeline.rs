@@ -8,7 +8,6 @@ use camilladsp::config;
 use camilladsp::config::FiniteF64;
 use camilladsp::filters::fftconv::ConvCoeffCache;
 use camilladsp::pipeline::Pipeline;
-use camilladsp::processors::filewriter::WriterPool;
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::num::NonZeroUsize;
@@ -253,7 +252,6 @@ fn build_pipeline(chunksize: usize, multithreaded: bool, conv: Conv) -> Pipeline
         processing_params,
         filter_pool,
         &mut ConvCoeffCache::new(),
-        &mut WriterPool::default(),
     )
 }
 
@@ -335,7 +333,6 @@ fn build_wide_pipeline(chunksize: usize, multithreaded: bool) -> Pipeline {
         processing_params,
         filter_pool,
         &mut ConvCoeffCache::new(),
-        &mut WriterPool::default(),
     )
 }
 
@@ -437,7 +434,6 @@ fn bench_biquad_steps(c: &mut Criterion) {
                 Arc::new(ProcessingParameters::default()),
                 None,
                 &mut ConvCoeffCache::new(),
-                &mut WriterPool::default(),
             );
             let source = make_chunk(channels, frames);
             let mut chunk = Some(make_chunk(channels, frames));
@@ -584,7 +580,6 @@ fn bench_processing_paths(c: &mut Criterion) {
                     params.clone(),
                     None,
                     &mut ConvCoeffCache::new(),
-                    &mut WriterPool::default(),
                 );
                 let mut source = make_chunk(channels, frames);
                 let mut chunk = make_chunk(channels, frames);
@@ -697,7 +692,6 @@ fn bench_combined_chains(c: &mut Criterion) {
             Arc::new(ProcessingParameters::default()),
             None,
             &mut ConvCoeffCache::new(),
-            &mut WriterPool::default(),
         );
         let source = make_chunk(channels, frames);
         let mut chunk = Some(make_chunk(channels, frames));

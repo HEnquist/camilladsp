@@ -118,7 +118,7 @@ fn processing(
     // promoted, so it can do its own reading.
     // The FileWriter threads live as long as the session, not the pipeline.
     let mut writer_pool = WriterPool::default();
-    let mut pipeline = pipeline::Pipeline::from_config(
+    let mut pipeline = pipeline::Pipeline::from_config_with_writers(
         conf_proc,
         processing_params.clone(),
         processing_pool.clone(),
@@ -200,7 +200,7 @@ fn processing(
                 config::ConfigChange::Pipeline | config::ConfigChange::MixerParameters => {
                     debug!("Rebuilding pipeline.");
                     processing_params.sync_volumes_to_target();
-                    let new_pipeline = pipeline::Pipeline::from_config(
+                    let new_pipeline = pipeline::Pipeline::from_config_with_writers(
                         new_config,
                         processing_params.clone(),
                         processing_pool.clone(),

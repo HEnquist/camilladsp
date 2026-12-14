@@ -14,6 +14,7 @@
 // Mozilla Public License along with this program. If not, see
 // <https://www.gnu.org/licenses/> and <https://www.mozilla.org/MPL/2.0/>.
 
+use crate::CamillaFloat;
 use crate::Res;
 use crate::audiochunk::AudioChunk;
 use crate::config;
@@ -34,7 +35,7 @@ pub use camilladsp_schema::processors::filewriter::{
 };
 
 // Keep each set of channel buffers together, ready for the next chunk.
-type WriterStash = Arc<ArrayQueue<Vec<Vec<crate::CamillaFloat>>>>;
+type WriterStash = Arc<ArrayQueue<Vec<Vec<CamillaFloat>>>>;
 
 #[derive(Clone)]
 struct WriterSender {
@@ -73,7 +74,7 @@ struct PoolEntry {
 /// The pool outlives the pipelines built from it, so a FileWriter that is
 /// unchanged by a config reload keeps its thread and its open file. A writer
 /// that has to be replaced hands its thread to the replacement, which joins it
-/// before opening the file. At most one thread writes to a file at a time.
+/// before opening the file.
 #[derive(Default)]
 pub struct WriterPool {
     entries: HashMap<PathBuf, PoolEntry>,
@@ -90,14 +91,14 @@ impl WriterPool {
     }
 
     /// Get a sender to the writer for these parameters, starting one if needed.
-    fn sender(&mut self, name: &str, key: WriterKey, nbr_channels: usize) -> WriterSender {
+    fn sender(&mut self, key: WriterKey, nbr_channels: usize) -> WriterSender {
         let path =
             file_key(&key.params.filename).unwrap_or_else(|_| PathBuf::from(&key.params.filename));
         let predecessor = match self.entries.get_mut(&path) {
             Some(entry) if entry.key == key => {
                 debug!(
                     "FileWriter processor '{}' reuses the writer for {}",
-                    name, key.params.filename
+                    key.name, key.params.filename
                 );
                 entry.used = true;
                 return entry.tx.clone();
@@ -105,7 +106,7 @@ impl WriterPool {
             Some(_) => self.entries.remove(&path).and_then(|entry| entry.handle),
             None => None,
         };
-        let (tx, handle) = spawn_writer(name, key.clone(), nbr_channels, predecessor);
+        let (tx, handle) = spawn_writer(key.clone(), nbr_channels, predecessor);
         self.entries.insert(
             path,
             PoolEntry {
@@ -132,7 +133,6 @@ impl WriterPool {
                 false
             }
         });
-        // Dropping the handle of a finished thread is just bookkeeping.
         retired.retain(|handle| !handle.is_finished());
     }
 
@@ -157,7 +157,6 @@ fn writer_capacity(samplerate: usize, chunksize: usize) -> usize {
 }
 
 fn spawn_writer(
-    name: &str,
     key: WriterKey,
     nbr_channels: usize,
     predecessor: Option<thread::JoinHandle<()>>,
@@ -175,15 +174,15 @@ fn spawn_writer(
         queue,
         stash: stash.clone(),
     };
-    let proc_name = name.to_string();
+    let name = key.name.clone();
     let handle = thread::Builder::new()
-        .name(format!("FileWriter-{proc_name}"))
+        .name(format!("FileWriter-{name}"))
         .spawn(move || {
             if let Some(predecessor) = predecessor {
                 let _ = predecessor.join();
             }
-            if let Err(err) = write_loop(&proc_name, &key, rx, stash) {
-                error!("FileWriter processor '{}' writer error: {}", proc_name, err);
+            if let Err(err) = write_loop(&key, rx, stash) {
+                error!("FileWriter processor '{}' writer error: {}", key.name, err);
             }
         });
     match handle {
@@ -199,12 +198,8 @@ fn spawn_writer(
 }
 
 /// Write chunks until every sender is dropped. The file is created on the first chunk.
-fn write_loop(
-    name: &str,
-    key: &WriterKey,
-    rx: Receiver<AudioChunk>,
-    stash: WriterStash,
-) -> Res<()> {
+fn write_loop(key: &WriterKey, rx: Receiver<AudioChunk>, stash: WriterStash) -> Res<()> {
+    let name = &key.name;
     let params = &key.params;
     let mut file: Option<BufWriter<File>> = None;
     let mut bytes = Vec::new();
@@ -280,7 +275,7 @@ impl FileWriter {
             samplerate,
             chunksize,
         };
-        let tx = pool.sender(name, key, process_channels.len());
+        let tx = pool.sender(key, process_channels.len());
         FileWriter {
             name: name.to_string(),
             config,
@@ -354,7 +349,6 @@ impl Processor for FileWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CamillaFloat;
     use crate::config::BinarySampleFormat;
     use std::fs;
     use std::path::Path;
