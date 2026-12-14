@@ -2776,7 +2776,8 @@ pipeline:
 The "FileWriter" processor writes raw audio to a file.
 This is useful for recording (un)processed audio, or for capturing intermediate stages of the pipeline for analysis.
 It is meant as a diagnostic capture tool, not a recorder.
-Writing happens in a separate thread, which can fall behind by up to about one second of audio, or less at small chunksizes. Beyond that, chunks are dropped with a warning.
+Each writer buffers two seconds of audio independently. If the queue fills, further chunks are
+dropped with a warning.
 
 A config reload that leaves a FileWriter unchanged keeps the file open and appends to it.
 If the FileWriter parameters change, the processor is renamed, or processing restarts, for example after a device error, the file is started over.

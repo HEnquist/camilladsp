@@ -19,30 +19,34 @@ use crate::audiochunk::AudioChunk;
 use crate::config;
 use crate::processors::Processor;
 use crate::utils::conversions::chunk_to_buffer_rawbytes_unlogged;
-use crate::utils::stash::{
-    CHUNK_RESERVE, MAX_CONTAINER_STASH_SIZE, MAX_STASH_SIZE, container_from_stash, recycle_chunk,
-    recycle_container, stash_can_spare, vec_from_stash,
-};
 use crate::utils::wavtools::write_wav_header;
 use crossbeam_channel::{Receiver, Sender, bounded};
+use crossbeam_queue::ArrayQueue;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 
 pub use camilladsp_schema::processors::filewriter::{
     TIMESTAMP_TOKEN, file_key, validate_file_writer,
 };
 
-// Minimum number of chunks the writer channel can hold
-const MIN_CHUNKS: usize = 4;
+// Keep each set of channel buffers together, ready for the next chunk.
+type WriterStash = Arc<ArrayQueue<Vec<Vec<crate::CamillaFloat>>>>;
+
+#[derive(Clone)]
+struct WriterSender {
+    queue: Sender<AudioChunk>,
+    stash: WriterStash,
+}
 
 pub struct FileWriter {
     name: String,
     config: config::FileWriterParameters,
     process_channels: Vec<usize>,
-    tx: Sender<AudioChunk>,
+    tx: WriterSender,
     warned: bool,
 }
 
@@ -59,7 +63,7 @@ struct WriterKey {
 
 struct PoolEntry {
     key: WriterKey,
-    tx: Sender<AudioChunk>,
+    tx: WriterSender,
     handle: Option<thread::JoinHandle<()>>,
     used: bool,
 }
@@ -86,7 +90,7 @@ impl WriterPool {
     }
 
     /// Get a sender to the writer for these parameters, starting one if needed.
-    fn sender(&mut self, name: &str, key: WriterKey, nbr_channels: usize) -> Sender<AudioChunk> {
+    fn sender(&mut self, name: &str, key: WriterKey, nbr_channels: usize) -> WriterSender {
         let path =
             file_key(&key.params.filename).unwrap_or_else(|_| PathBuf::from(&key.params.filename));
         let predecessor = match self.entries.get_mut(&path) {
@@ -148,29 +152,29 @@ impl WriterPool {
     }
 }
 
-/// The number of chunks a writer can queue: about one second, as far as half
-/// the stash can supply it.
-fn writer_capacity(samplerate: usize, chunksize: usize, nbr_channels: usize) -> usize {
-    let one_second = samplerate / chunksize.max(1);
-    let containers = MAX_CONTAINER_STASH_SIZE / 2;
-    let vecs = MAX_STASH_SIZE / (2 * nbr_channels.max(1));
-    one_second.min(containers).min(vecs).max(MIN_CHUNKS)
+fn writer_capacity(samplerate: usize, chunksize: usize) -> usize {
+    (2 * samplerate).div_ceil(chunksize)
 }
 
-/// Start a writer thread, and put the chunks it can queue into the stash, plus
-/// the reserve it must leave there, so that the stash has them to spare when
-/// the writer falls behind.
 fn spawn_writer(
     name: &str,
     key: WriterKey,
     nbr_channels: usize,
     predecessor: Option<thread::JoinHandle<()>>,
-) -> (Sender<AudioChunk>, Option<thread::JoinHandle<()>>) {
-    let capacity = writer_capacity(key.samplerate, key.chunksize, nbr_channels);
-    for _ in 0..capacity + CHUNK_RESERVE {
-        recycle_container(vec![vec![0.0; key.chunksize]; nbr_channels]);
+) -> (WriterSender, Option<thread::JoinHandle<()>>) {
+    let capacity = writer_capacity(key.samplerate, key.chunksize);
+    let (queue, rx) = bounded(capacity);
+    // One extra set can be in use by the writer while the queue fills.
+    let stash = Arc::new(ArrayQueue::new(capacity + 1));
+    for _ in 0..=capacity {
+        stash
+            .push(vec![vec![0.0; key.chunksize]; nbr_channels])
+            .unwrap();
     }
-    let (tx, rx) = bounded::<AudioChunk>(capacity);
+    let tx = WriterSender {
+        queue,
+        stash: stash.clone(),
+    };
     let proc_name = name.to_string();
     let handle = thread::Builder::new()
         .name(format!("FileWriter-{proc_name}"))
@@ -178,7 +182,7 @@ fn spawn_writer(
             if let Some(predecessor) = predecessor {
                 let _ = predecessor.join();
             }
-            if let Err(err) = write_loop(&proc_name, &key, rx) {
+            if let Err(err) = write_loop(&proc_name, &key, rx, stash) {
                 error!("FileWriter processor '{}' writer error: {}", proc_name, err);
             }
         });
@@ -195,7 +199,12 @@ fn spawn_writer(
 }
 
 /// Write chunks until every sender is dropped. The file is created on the first chunk.
-fn write_loop(name: &str, key: &WriterKey, rx: Receiver<AudioChunk>) -> Res<()> {
+fn write_loop(
+    name: &str,
+    key: &WriterKey,
+    rx: Receiver<AudioChunk>,
+    stash: WriterStash,
+) -> Res<()> {
     let params = &key.params;
     let mut file: Option<BufWriter<File>> = None;
     let mut bytes = Vec::new();
@@ -215,7 +224,7 @@ fn write_loop(name: &str, key: &WriterKey, rx: Receiver<AudioChunk>) -> Res<()> 
             0,
         );
         let (valid_bytes, clipped, peak) =
-            chunk_to_buffer_rawbytes_unlogged(chunk, &mut bytes, &params.format);
+            chunk_to_buffer_rawbytes_unlogged(&chunk, &mut bytes, &params.format);
         if clipped > 0 {
             warn!(
                 "FileWriter processor '{}' clipped {} samples, peak +{:.2} dB ({:.1}%)",
@@ -226,6 +235,7 @@ fn write_loop(name: &str, key: &WriterKey, rx: Receiver<AudioChunk>) -> Res<()> 
             );
         }
         file.as_mut().unwrap().write_all(&bytes[..valid_bytes])?;
+        let _ = stash.push(chunk.waveforms);
     }
     if let Some(mut file) = file {
         file.flush()?;
@@ -288,8 +298,7 @@ impl Processor for FileWriter {
 
     /// Copy the selected channels of the input AudioChunk and queue them for writing.
     fn process_chunk(&mut self, input: &mut AudioChunk) {
-        // Drop the chunk rather than take buffers the audio path may need.
-        if self.tx.is_full() || !stash_can_spare(self.process_channels.len()) {
+        if self.tx.queue.is_full() {
             if !self.warned {
                 warn!(
                     "FileWriter processor '{}' buffer overrun, dropping chunks",
@@ -299,29 +308,31 @@ impl Processor for FileWriter {
             }
             return;
         }
-        let mut waveforms = container_from_stash(self.process_channels.len());
-        for channel in self.process_channels.iter() {
+        let Some(mut waveforms) = self.tx.stash.pop() else {
+            // A stopped writer may have dropped the queued buffers.
+            return;
+        };
+        for (waveform, channel) in waveforms.iter_mut().zip(&self.process_channels) {
             let source = &input.waveforms[*channel];
-            // An empty waveform is a silent channel, and stays empty.
-            let mut waveform = if source.is_empty() {
-                Vec::new()
+            if source.is_empty() {
+                waveform.fill(0.0);
             } else {
-                vec_from_stash(source.len())
-            };
-            waveform.copy_from_slice(source);
-            waveforms.push(waveform);
+                waveform.copy_from_slice(source);
+            }
         }
         let chunk = AudioChunk::from(input, waveforms);
-        match self.tx.try_send(chunk) {
+        match self.tx.queue.try_send(chunk) {
             Ok(()) => {
-                let capacity = self.tx.capacity().unwrap_or_default();
-                if self.warned && self.tx.len() * 2 <= capacity {
+                let capacity = self.tx.queue.capacity().unwrap_or_default();
+                if self.warned && self.tx.queue.len() * 2 <= capacity {
                     self.warned = false;
                 }
             }
             // Only this thread sends, so after the check above an error means
             // the writer thread stopped, and it logged why.
-            Err(err) => recycle_chunk(err.into_inner()),
+            Err(err) => {
+                let _ = self.tx.stash.push(err.into_inner().waveforms);
+            }
         }
     }
 
@@ -408,8 +419,10 @@ mod tests {
         fw.process_chunk(&mut c1);
         fw.process_chunk(&mut c2);
         fw.process_chunk(&mut c3);
+        let stash = fw.tx.stash.clone();
         drop(fw);
         pool.join();
+        assert_eq!(stash.len(), stash.capacity());
 
         assert_eq!(c1.waveforms[0], vec![0.25, -0.5]);
         assert_eq!(c1.waveforms[1], vec![0.75, -1.0]);
@@ -450,7 +463,7 @@ mod tests {
         let mut fw = writer(f32_config(filename.clone()), &mut pool);
         // Swap in a channel nobody reads.
         let (tx, rx) = bounded(2);
-        fw.tx = tx;
+        fw.tx.queue = tx;
 
         let mut chunk = stereo_chunk([1.0, 2.0], [3.0, 4.0], 2);
         fw.process_chunk(&mut chunk);
@@ -461,8 +474,8 @@ mod tests {
         assert_eq!(rx.len(), 2);
 
         // The writer catches up.
-        recycle_chunk(rx.recv().unwrap());
-        recycle_chunk(rx.recv().unwrap());
+        fw.tx.stash.push(rx.recv().unwrap().waveforms).unwrap();
+        fw.tx.stash.push(rx.recv().unwrap().waveforms).unwrap();
         fw.process_chunk(&mut chunk);
         assert!(!fw.warned);
 
@@ -472,15 +485,9 @@ mod tests {
     }
 
     #[test]
-    fn writer_capacity_fits_in_the_stash() {
-        // One second when the stash has room.
-        assert_eq!(writer_capacity(48_000, 1024, 2), 46);
-        // Half the containers at a small chunksize.
-        assert_eq!(writer_capacity(48_000, 64, 2), MAX_CONTAINER_STASH_SIZE / 2);
-        // Half the waveform buffers with many channels.
-        assert_eq!(writer_capacity(48_000, 64, 32), MAX_STASH_SIZE / 64);
-        // Never below the minimum.
-        assert_eq!(writer_capacity(1_000, 1024, 2), MIN_CHUNKS);
+    fn writer_capacity_covers_two_seconds() {
+        assert_eq!(writer_capacity(48_000, 64), 1500);
+        assert_eq!(writer_capacity(48_000, 1024), 94);
     }
 
     #[test]

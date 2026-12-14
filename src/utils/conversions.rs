@@ -23,7 +23,7 @@ use audioadapter_buffers::number_to_float::InterleavedNumbers;
 use audioadapter_sample::sample::{F32_LE, F64_LE, I16_LE, I24_4LJ_LE, I24_4RJ_LE, I24_LE, I32_LE};
 
 fn chunk_to_buffer_with_adapter<A>(
-    chunk: AudioChunk,
+    chunk: &AudioChunk,
     adapter: &mut A,
     bytes_per_sample: usize,
 ) -> (usize, usize, CamillaFloat)
@@ -51,7 +51,6 @@ where
         }
     }
     xtrace!("Convert, nbr clipped: {}, peak: {}", clipped, peak);
-    recycle_chunk(chunk);
     (num_valid_bytes, clipped, peak)
 }
 
@@ -124,7 +123,9 @@ pub fn chunk_to_buffer_rawbytes(
     buf: &mut [u8],
     sample_format: &BinarySampleFormat,
 ) -> (usize, usize) {
-    let (valid_bytes, clipped, peak) = chunk_to_buffer_rawbytes_unlogged(chunk, buf, sample_format);
+    let (valid_bytes, clipped, peak) =
+        chunk_to_buffer_rawbytes_unlogged(&chunk, buf, sample_format);
+    recycle_chunk(chunk);
     if clipped > 0 {
         warn!(
             "Clipping detected, {} samples clipped, peak +{:.2} dB ({:.1}%)",
@@ -142,7 +143,7 @@ pub fn chunk_to_buffer_rawbytes(
 /// Returns the number of valid bytes, the number of clipped samples, and the
 /// peak of the clipped channels, or zero if none clipped.
 pub fn chunk_to_buffer_rawbytes_unlogged(
-    chunk: AudioChunk,
+    chunk: &AudioChunk,
     buf: &mut [u8],
     sample_format: &BinarySampleFormat,
 ) -> (usize, usize, CamillaFloat) {
