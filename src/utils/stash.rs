@@ -109,7 +109,7 @@ fn recycle_container_to_queue(
 /// A vector of `frames` zeros, with every element written. `vec![0.0; n]`
 /// gets zeroed memory from the allocator, which the OS may only map when it is
 /// first written, and that write would then happen on an audio thread.
-fn touched_vec(frames: usize) -> Vec<CamillaFloat> {
+pub(crate) fn touched_vec(frames: usize) -> Vec<CamillaFloat> {
     let mut vector = Vec::with_capacity(frames);
     vector.resize(frames, 0.0);
     vector

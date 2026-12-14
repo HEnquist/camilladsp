@@ -20,6 +20,7 @@ use crate::audiochunk::AudioChunk;
 use crate::config;
 use crate::processors::Processor;
 use crate::utils::conversions::chunk_to_buffer_rawbytes_unlogged;
+use crate::utils::stash::touched_vec;
 use crate::utils::wavtools::write_wav_header;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use crossbeam_queue::ArrayQueue;
@@ -29,6 +30,7 @@ use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 pub use camilladsp_schema::processors::filewriter::{
     TIMESTAMP_TOKEN, file_key, validate_file_writer,
@@ -121,8 +123,7 @@ impl WriterPool {
 
     /// Let go of the writers the latest pipeline does not use.
     ///
-    /// Call after the previous pipeline is dropped. Their threads finish writing
-    /// what is queued and are joined by [`WriterPool::join`].
+    /// Call after the previous pipeline is dropped.
     pub fn sweep(&mut self) {
         let retired = &mut self.retired;
         self.entries.retain(|_, entry| {
@@ -136,18 +137,21 @@ impl WriterPool {
         retired.retain(|handle| !handle.is_finished());
     }
 
-    /// Close all writers and wait for them to write what is queued.
+    /// Give all writers up to two seconds in total to drain their queues.
     ///
     /// Blocks, so call it off the real-time thread and after every pipeline
     /// built from this pool is dropped.
-    pub fn join(self) {
-        let handles = self
-            .entries
-            .into_values()
-            .filter_map(|entry| entry.handle)
-            .chain(self.retired);
-        for handle in handles {
-            let _ = handle.join();
+    pub fn join(mut self) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        self.start_build();
+        self.sweep();
+        while !self.retired.is_empty() {
+            if Instant::now() >= deadline {
+                warn!("FileWriter shutdown timed out");
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+            self.sweep();
         }
     }
 }
@@ -167,7 +171,7 @@ fn spawn_writer(
     let stash = Arc::new(ArrayQueue::new(capacity + 1));
     for _ in 0..=capacity {
         stash
-            .push(vec![vec![0.0; key.chunksize]; nbr_channels])
+            .push(vec![touched_vec(key.chunksize); nbr_channels])
             .unwrap();
     }
     let tx = WriterSender {
