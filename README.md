@@ -2856,6 +2856,10 @@ It contains only filter definitions and pipeline steps, that can be pasted into 
 If using [CamillaGUI](#gui), it is also possible to import the filters into an existing configuration.
 
 # Related projects
+Projects built on CamillaDSP, such as controllers, plugins and integrations,
+are shared in the [Show and tell](https://github.com/HEnquist/camilladsp/discussions/categories/show-and-tell)
+category of the discussions.
+
 ## Music players
 * https://moodeaudio.org/ - moOde audio player, audiophile-quality music playback for Raspberry Pi.
 * https://github.com/JWahle/piCoreCDSP - Installs CamillaDSP and GUI on piCorePlayer
