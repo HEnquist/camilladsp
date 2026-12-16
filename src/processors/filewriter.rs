@@ -169,11 +169,6 @@ fn spawn_writer(
     let (queue, rx) = bounded(capacity);
     // One extra set can be in use by the writer while the queue fills.
     let stash = Arc::new(ArrayQueue::new(capacity + 1));
-    for _ in 0..=capacity {
-        stash
-            .push(vec![touched_vec(key.chunksize); nbr_channels])
-            .unwrap();
-    }
     let tx = WriterSender {
         queue,
         stash: stash.clone(),
@@ -182,6 +177,11 @@ fn spawn_writer(
     let handle = thread::Builder::new()
         .name(format!("FileWriter-{name}"))
         .spawn(move || {
+            for _ in 0..=capacity {
+                stash
+                    .push(vec![touched_vec(key.chunksize); nbr_channels])
+                    .unwrap();
+            }
             if let Some(predecessor) = predecessor {
                 let _ = predecessor.join();
             }
@@ -308,7 +308,7 @@ impl Processor for FileWriter {
             return;
         }
         let Some(mut waveforms) = self.tx.stash.pop() else {
-            // A stopped writer may have dropped the queued buffers.
+            // The writer may still be allocating its buffers.
             return;
         };
         for (waveform, channel) in waveforms.iter_mut().zip(&self.process_channels) {
@@ -382,7 +382,21 @@ mod tests {
     }
 
     fn writer(config: config::FileWriterParameters, pool: &mut WriterPool) -> FileWriter {
-        FileWriter::from_config("test", config, 48_000, 2, pool)
+        named_writer("test", config, pool)
+    }
+
+    fn named_writer(
+        name: &str,
+        config: config::FileWriterParameters,
+        pool: &mut WriterPool,
+    ) -> FileWriter {
+        let writer = FileWriter::from_config(name, config, 48_000, 2, pool);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while writer.tx.stash.len() < 3 {
+            assert!(Instant::now() < deadline, "writer buffers not ready");
+            thread::yield_now();
+        }
+        writer
     }
 
     fn stereo_chunk(left: [f64; 2], right: [f64; 2], valid_frames: usize) -> AudioChunk {
@@ -569,12 +583,10 @@ mod tests {
     fn renamed_writer_starts_a_new_file() {
         let filename = unique_test_filename();
         let mut pool = WriterPool::default();
-        let mut old =
-            FileWriter::from_config("before", f32_config(filename.clone()), 48_000, 2, &mut pool);
+        let mut old = named_writer("before", f32_config(filename.clone()), &mut pool);
         old.process_chunk(&mut stereo_chunk([0.25, -0.5], [0.75, -1.0], 2));
 
-        let mut new =
-            FileWriter::from_config("after", f32_config(filename.clone()), 48_000, 2, &mut pool);
+        let mut new = named_writer("after", f32_config(filename.clone()), &mut pool);
         drop(old);
         pool.sweep();
         new.process_chunk(&mut stereo_chunk([0.125, -0.25], [0.5, -0.75], 2));
