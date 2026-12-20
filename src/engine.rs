@@ -317,7 +317,7 @@ pub fn run(
 
 /// Entry point for the full CamillaDSP engine: initialises state, spawns threads, and runs until exit.
 /// Returns a process exit code (one of `EXIT_OK`, `EXIT_BAD_CONFIG`, etc.).
-pub fn run_engine(engine_params: EngineConfig, logger: flexi_logger::LoggerHandle) -> i32 {
+pub fn run_engine(engine_params: EngineConfig) -> i32 {
     let configname = engine_params.configname;
     let statefilename = engine_params.statefilename;
     let initial_volumes = engine_params.initial_volumes;
@@ -357,7 +357,7 @@ pub fn run_engine(engine_params: EngineConfig, logger: flexi_logger::LoggerHandl
 
     let active_config_path = Arc::new(Mutex::new(configname));
 
-    launch_process_signals_thread(active_config_path.clone(), tx_command.clone(), logger);
+    launch_process_signals_thread(active_config_path.clone(), tx_command.clone());
 
     let status_structs = StatusStructs::default();
     let capture_status = status_structs.capture.clone();

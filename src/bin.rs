@@ -19,11 +19,12 @@ extern crate log;
 
 use clap::{Arg, ArgAction, Command, crate_authors, crate_description, crate_version};
 use git_version::git_version;
+use std::io::IsTerminal;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
-use flexi_logger::DeferredNow;
-use log::Record;
+use dont_stop_me_now::{Builder, FileOptions, Format, Line, LocalTime, TimeFormat};
+use log::{Level, LevelFilter};
 
 use camilladsp::config;
 use camilladsp::engine::{EXIT_BAD_CONFIG, EXIT_OK, EngineConfig, run_engine};
@@ -34,41 +35,81 @@ const GIT_HASH: &str = git_version!(fallback = "unknown");
 // Display name. The package name from crate_name!() is the lowercase "camilladsp".
 const APP_NAME: &str = "CamillaDSP";
 
-// Customized version of `colored_opt_format` from flexi_logger.
-fn custom_colored_logger_format(
-    w: &mut dyn std::io::Write,
-    now: &mut DeferredNow,
-    record: &Record,
-) -> Result<(), std::io::Error> {
-    let level = record.level();
+// The format for log files, and for stderr when it is not a terminal:
+// `2026-12-16 14:03:27.123456 WARN  [camilladsp::module] <src/module.rs:42> message`
+const LOG_FORMAT: Format = Format {
+    time: TimeFormat::Local,
+    level: true,
+    module_path: true,
+    location: true,
+};
+
+// The same as `LOG_FORMAT`, with the level coloured for a terminal.
+fn colored_log_format(w: &mut dyn std::io::Write, line: &Line) -> std::io::Result<()> {
+    const RESET: &str = "\x1b[0m";
+    // Colours from the 256-colour palette, with info left uncoloured.
+    let color = match line.level {
+        Level::Error => "\x1b[38;5;196m",
+        Level::Warn => "\x1b[38;5;208m",
+        Level::Info => "",
+        Level::Debug => "\x1b[38;5;27m",
+        Level::Trace => "\x1b[38;5;8m",
+    };
     write!(
         w,
-        "{} {:<5} [{}] <{}:{}> {}",
-        now.format("%Y-%m-%d %H:%M:%S%.6f"),
-        flexi_logger::style(level).paint(level.to_string()),
-        record.module_path().unwrap_or("*unknown module*"),
-        record.file().unwrap_or("*unknown file*"),
-        record.line().unwrap_or(0),
-        record.args()
-    )
+        "{} {color}{:<5}{RESET} [{}] ",
+        LocalTime(line.time),
+        line.level,
+        line.module_path.unwrap_or("?"),
+    )?;
+    match (line.file, line.line) {
+        (Some(file), Some(nbr)) => write!(w, "<{file}:{nbr}> ")?,
+        (Some(file), None) => write!(w, "<{file}> ")?,
+        (None, _) => {}
+    }
+    w.write_all(line.message.as_bytes())?;
+    if line.truncated {
+        w.write_all(b" [cut off]")?;
+    }
+    Ok(())
 }
 
-// Customized version of `opt_format` from flexi_logger.
-pub fn custom_logger_format(
-    w: &mut dyn std::io::Write,
-    now: &mut DeferredNow,
-    record: &Record,
-) -> Result<(), std::io::Error> {
-    write!(
-        w,
-        "{} {:<5} [{}] <{}:{}> {}",
-        now.format("%Y-%m-%d %H:%M:%S%.6f"),
-        record.level(),
-        record.module_path().unwrap_or("*unknown module*"),
-        record.file().unwrap_or("*unknown file*"),
-        record.line().unwrap_or(0),
-        record.args()
-    )
+// Windows consoles only interpret ANSI colour codes once virtual terminal processing is enabled.
+#[cfg(windows)]
+fn enable_ansi_colors() {
+    use windows::Win32::System::Console::{
+        CONSOLE_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle,
+        STD_ERROR_HANDLE, SetConsoleMode,
+    };
+    unsafe {
+        if let Ok(handle) = GetStdHandle(STD_ERROR_HANDLE) {
+            let mut mode = CONSOLE_MODE::default();
+            if GetConsoleMode(handle, &mut mode).is_ok() {
+                let _ = SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_ansi_colors() {}
+
+// Parses a log specification such as `info, camilladsp::wasapi_backend=trace`.
+// The bare level applies to all modules not listed, and is `info` when left out.
+fn parse_log_spec(spec: &str) -> Result<(LevelFilter, Vec<(String, LevelFilter)>), String> {
+    let invalid = |part: &str| format!("invalid part '{part}'");
+    let mut level = LevelFilter::Info;
+    let mut modules = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('=') {
+            Some((module, module_level)) => {
+                let module_level = module_level.trim().parse().map_err(|_| invalid(part))?;
+                modules.push((module.trim().to_string(), module_level));
+            }
+            None => level = part.parse().map_err(|_| invalid(part))?,
+        }
+    }
+    Ok((level, modules))
 }
 
 fn parse_gain_value(v: &str) -> Result<f32, String> {
@@ -422,44 +463,39 @@ fn main_process() -> i32 {
         loglevel = spec;
     }
 
-    let logger = if let Some(logfile) = matches.get_one::<String>("logfile") {
+    let (level, modules) =
+        parse_log_spec(loglevel).expect("The provided logger specification is invalid");
+    let mut logger = Builder::new(level);
+    for (module, module_level) in &modules {
+        logger = logger.module_level(module, *module_level);
+    }
+    if let Some(logfile) = matches.get_one::<String>("logfile") {
         let mut path = PathBuf::from(logfile);
         if !path.is_absolute() {
             let mut fullpath = std::env::current_dir().unwrap();
             fullpath.push(path);
             path = fullpath;
         }
-        let mut logger = flexi_logger::Logger::try_with_str(loglevel)
-            .expect("The provided logger specification is invalid")
-            .format(custom_logger_format)
-            .log_to_file(flexi_logger::FileSpec::try_from(path).unwrap())
-            .write_mode(flexi_logger::WriteMode::Async);
-
-        let cleanup = if let Some(keep_nbr) = matches.get_one::<u32>("log_keep_nbr") {
-            flexi_logger::Cleanup::KeepLogFiles(*keep_nbr as usize)
-        } else {
-            flexi_logger::Cleanup::Never
-        };
-
+        // With rotation the file is appended to, so the log of the previous run is kept until
+        // it is rotated. Without rotation it starts over.
+        let mut options = FileOptions::new(path);
         if let Some(rotate_size) = matches.get_one::<u32>("log_rotate_size") {
-            logger = logger.rotate(
-                flexi_logger::Criterion::Size(*rotate_size as u64),
-                flexi_logger::Naming::Timestamps,
-                cleanup,
-            );
+            options = options.rotate_size(*rotate_size as u64);
+            if let Some(keep_nbr) = matches.get_one::<u32>("log_keep_nbr") {
+                options = options.keep(*keep_nbr as usize);
+            }
+        } else {
+            options = options.append(false);
         }
-
-        logger.start().unwrap()
+        logger = logger.file(options).format(LOG_FORMAT);
+    } else if std::io::stderr().is_terminal() {
+        enable_ansi_colors();
+        logger = logger.format_fn(colored_log_format);
     } else {
-        flexi_logger::Logger::try_with_str(loglevel)
-            .expect("The provided logger specification is invalid")
-            .format(custom_colored_logger_format)
-            .set_palette("196;208;-;27;8".to_string())
-            .log_to_stderr()
-            .write_mode(flexi_logger::WriteMode::Async)
-            .start()
-            .unwrap()
-    };
+        logger = logger.format(LOG_FORMAT);
+    }
+    // Dropping the handle on return from this function writes out the queued messages.
+    let _logger = logger.start().unwrap();
     info!("CamillaDSP version {} ({})", crate_version!(), GIT_HASH);
     info!(
         "Running on {}, {}",
@@ -615,9 +651,42 @@ fn main_process() -> i32 {
         ws_pass: matches.get_one::<String>("pass").cloned(),
     };
 
-    run_engine(engine_config, logger)
+    run_engine(engine_config)
 }
 
 fn main() {
     std::process::exit(main_process());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_spec_with_modules() {
+        let (level, modules) =
+            parse_log_spec("warn, camilladsp::wasapi_backend=trace , tungstenite=off").unwrap();
+        assert_eq!(level, LevelFilter::Warn);
+        assert_eq!(
+            modules,
+            vec![
+                ("camilladsp::wasapi_backend".to_string(), LevelFilter::Trace),
+                ("tungstenite".to_string(), LevelFilter::Off),
+            ]
+        );
+    }
+
+    #[test]
+    fn log_spec_defaults_to_info() {
+        let (level, modules) = parse_log_spec("camilladsp::filters=debug").unwrap();
+        assert_eq!(level, LevelFilter::Info);
+        assert_eq!(modules.len(), 1);
+    }
+
+    #[test]
+    fn log_spec_rejects_bad_levels() {
+        assert!(parse_log_spec("loud").is_err());
+        assert!(parse_log_spec("camilladsp::filters=loud").is_err());
+        assert!(parse_log_spec("camilladsp::filters").is_err());
+    }
 }

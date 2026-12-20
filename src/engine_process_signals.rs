@@ -32,12 +32,11 @@ use crate::{ControllerMessage, SHUTDOWN_REQUESTED};
 pub fn launch_process_signals_thread(
     active_path_thread: Arc<Mutex<Option<String>>>,
     tx_command_thread: crossbeam_channel::Sender<ControllerMessage>,
-    logger: flexi_logger::LoggerHandle,
 ) {
     if let Err(e) = thread::Builder::new()
         .name("signal-monitor".to_string())
         .spawn(move || {
-            monitor_signals(active_path_thread, tx_command_thread, logger);
+            monitor_signals(active_path_thread, tx_command_thread);
         })
     {
         error!("could not launch process signals monitor thread: {e:?}");
@@ -48,7 +47,6 @@ pub fn launch_process_signals_thread(
 fn monitor_signals(
     active_path_thread: Arc<Mutex<Option<String>>>,
     tx_command_thread: crossbeam_channel::Sender<ControllerMessage>,
-    logger: flexi_logger::LoggerHandle,
 ) {
     let mut sigs = vec![SIGHUP, SIGUSR1];
     sigs.extend(TERM_SIGNALS);
@@ -85,7 +83,7 @@ fn monitor_signals(
             _ => {
                 if exit_requested {
                     warn!("Forcing a shutdown");
-                    logger.flush();
+                    log::logger().flush();
                     std::process::exit(EXIT_FORCED);
                 }
                 info!("Shutting down");
@@ -103,7 +101,6 @@ fn monitor_signals(
 fn monitor_signals(
     _active_path_thread: Arc<Mutex<Option<String>>>,
     tx_command_thread: crossbeam_channel::Sender<ControllerMessage>,
-    logger: flexi_logger::LoggerHandle,
 ) {
     // On windows we don't have signal_hook::iterator, so we just poll for signal...
     const DELAY: std::time::Duration = std::time::Duration::from_millis(100);
@@ -115,7 +112,7 @@ fn monitor_signals(
             signal_exit.store(false, std::sync::atomic::Ordering::Relaxed);
             if exit_requested {
                 warn!("Forcing a shutdown");
-                logger.flush();
+                log::logger().flush();
                 std::process::exit(EXIT_FORCED);
             }
             info!("Shutting down");
