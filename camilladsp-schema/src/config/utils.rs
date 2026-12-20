@@ -1132,9 +1132,8 @@ fn validate_pipeline(conf: &Configuration, impulses: &mut ImpulseCache, issues: 
                     if let Processor::FileWriter { parameters, .. } = procconf
                         && let Ok(key) = filewriter::file_key(&parameters.filename)
                     {
-                        let same_file = |path: &str| {
-                            filewriter::file_key(path).is_ok_and(|p| p == key)
-                        };
+                        let same_file =
+                            |path: &str| filewriter::file_key(path).is_ok_and(|p| p == key);
                         let capture = match &conf.devices.capture {
                             CaptureDevice::RawFile(dev) => same_file(&dev.filename),
                             CaptureDevice::WavFile(dev) => same_file(&dev.filename),
