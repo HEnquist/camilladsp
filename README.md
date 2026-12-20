@@ -1874,6 +1874,8 @@ That makes the loudness filter attenuate the midband instead of boosting the ext
 The method is the same as the one implemented by the [RME ADI-2 DAC FS](https://www.rme-audio.de/adi-2-dac.html).
 The loudness correction is done as shelving filters that boost the high (above 3500 Hz) and low (below 70 Hz) frequencies.
 The amount of boost is adjustable with the `high_boost` and `low_boost` parameters. If left out, they default to 10 dB.
+The defaults reproduce the curves plotted in the RME manual, which use a boost of 10 dB.
+Note that the RME device itself defaults to a boost of 7 dB, as in the example below.
 The corner frequencies and the Q of the two shelves can be changed with `high_freq`, `low_freq`,
 `high_q` and `low_q`. The defaults give the same shelves as earlier versions, which had them fixed.
 - When the volume is above the `reference_level`, only gain is applied.
@@ -1886,6 +1888,12 @@ In this figure, the `reference_level` was set to -5 dB, and `high_boost` = `low_
 At a gain of 0 and -5, the curve is flat. Below that the boost increases.
 At -15 dB half of the boost, and at -25 the full boost is applied.
 Below -25 dB, the boost value stays constant.
+
+The filter only knows the volume setting, not the sound pressure level at the listener.
+That depends on the amplifier, the speakers and the room, so the `reference_level` is best set by ear.
+Music usually sounds right over a wide range of volumes, and compensation is only needed when the volume is low.
+Set `reference_level` to the lowest volume where the music still sounds full without compensation.
+The boost then increases as the volume is lowered below that.
 
 Example Loudness filter, configured to work together with the default volume control:
 ```
