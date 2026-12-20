@@ -1131,20 +1131,45 @@ fn validate_pipeline(conf: &Configuration, impulses: &mut ImpulseCache, issues: 
                     }
                     if let Processor::FileWriter { parameters, .. } = procconf
                         && let Ok(key) = filewriter::file_key(&parameters.filename)
-                        && let Some(other) = file_writers.insert(key, step.name.as_str())
                     {
-                        let msg = if other == step.name {
-                            format!(
-                                "FileWriter processor '{}' is used more than once in the pipeline.",
-                                step.name
-                            )
-                        } else {
-                            format!(
-                                "FileWriter processors '{}' and '{}' write to the same file.",
-                                other, step.name
-                            )
+                        let same_file = |path: &str| {
+                            filewriter::file_key(path).is_ok_and(|p| p == key)
                         };
-                        issues.invalid(issue_path!["pipeline", idx], msg);
+                        let capture = match &conf.devices.capture {
+                            CaptureDevice::RawFile(dev) => same_file(&dev.filename),
+                            CaptureDevice::WavFile(dev) => same_file(&dev.filename),
+                            _ => false,
+                        };
+                        if capture {
+                            let msg = format!(
+                                "FileWriter processor '{}' uses the same file as the capture device.",
+                                step.name
+                            );
+                            issues.invalid(issue_path!["pipeline", idx], msg);
+                        }
+                        if let PlaybackDevice::File { filename, .. } = &conf.devices.playback
+                            && same_file(filename)
+                        {
+                            let msg = format!(
+                                "FileWriter processor '{}' uses the same file as the playback device.",
+                                step.name
+                            );
+                            issues.invalid(issue_path!["pipeline", idx], msg);
+                        }
+                        if let Some(other) = file_writers.insert(key, step.name.as_str()) {
+                            let msg = if other == step.name {
+                                format!(
+                                    "FileWriter processor '{}' is used more than once in the pipeline.",
+                                    step.name
+                                )
+                            } else {
+                                format!(
+                                    "FileWriter processors '{}' and '{}' write to the same file.",
+                                    other, step.name
+                                )
+                            };
+                            issues.invalid(issue_path!["pipeline", idx], msg);
+                        }
                     }
                     if checked_processors.insert(&step.name) {
                         issues.nest_result(
