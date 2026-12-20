@@ -622,20 +622,20 @@ Wasapi backend (which is the `camilladsp::wasapi_backend::device` module):
 --custom_log_spec="info, camilladsp::wasapi_backend::device=trace"
 ```
 Module names are shown in square brackets in the log messages.
-See the [flexi-logger documentation](https://docs.rs/flexi_logger/latest/flexi_logger/struct.LogSpecification.html)
-for more info on how to write the logger specification.
+The specification is a comma-separated list.
+A bare level applies to all modules that are not listed, and defaults to `info` when left out.
+A `module=level` entry sets the level of that module and the modules below it.
 
 The log messages are normally written to the terminal via stderr,
 but they can instead be written to a file by giving the `--logfile` option.
 The argument should be the path to the logfile.
 If this file is not writable, CamillaDSP will panic and exit.
+Without rotation, the file is overwritten on every start.
 
 Log rotation can be enabled by the `--log_rotate_size` option.
-This creates a new log file whenever the log file size exceeds the given size in bytes.
-When rotation is enabled the current log file gets an added infix of `_rCURRENT`,
-so for example `logfile.log` becomes `logfile_rCURRENT.log`.
-When the file is rotated, the old logs are kept with a timestamp as infix,
-for example `logfile_r2023-01-29_12-59-00.log`.
+The log is then appended to the file, which is rotated before it would exceed the given size in bytes.
+When the file is rotated, it is renamed with a timestamp as infix,
+for example `logfile_2026-12-20_12-59-00.log`, and logging continues in a new `logfile.log`.
 The default is to keep all previous log files,
 but this can be limited by setting the `--log_keep_nbr` option to the desired number.
 

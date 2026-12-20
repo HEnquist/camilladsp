@@ -32,6 +32,10 @@ Changes:
 - Pre-built Linux binaries need glibc 2.34 or newer (Raspberry Pi OS Bookworm or similar).
 - No more pre-built armv6 binary for Raspberry Pi 1 and Zero.
 - Log module names start with `camilladsp::` instead of `camillalib::`.
+- Logging never allocates or blocks on the audio threads, with the `dont-stop-me-now` logger.
+- Rotated log files are written to the given file name, without the `_rCURRENT` infix.
+- `custom_log_spec` only takes a level and `module=level` entries.
+- Log messages are coloured only when stderr is a terminal.
 - Overruns and underruns are logged the same way in every backend, with one warning per event.
 - CoreAudio: the audio threads join the audio workgroup of the device, for a much lower CPU load
   on Apple silicon (macOS 11 and later).
