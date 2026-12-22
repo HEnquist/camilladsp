@@ -24,6 +24,7 @@ use crate::utils::stash::touched_vec;
 use crate::utils::wavtools::write_wav_header;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use crossbeam_queue::ArrayQueue;
+use jiff::ZonedDateTime;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -209,8 +210,7 @@ fn write_loop(key: &WriterKey, rx: Receiver<AudioChunk>, stash: WriterStash) -> 
     let mut bytes = Vec::new();
     for chunk in rx.iter() {
         if file.is_none() {
-            let filename =
-                resolve_timestamp(&params.filename, &mut flexi_logger::DeferredNow::new());
+            let filename = resolve_timestamp(&params.filename, &ZonedDateTime::now());
             info!("FileWriter processor '{name}' writing to {filename}");
             let mut f = BufWriter::new(File::create(&filename)?);
             if params.wav_header() {
@@ -244,11 +244,11 @@ fn write_loop(key: &WriterKey, rx: Receiver<AudioChunk>, stash: WriterStash) -> 
 }
 
 /// Replace the timestamp token with the local time, to the second.
-fn resolve_timestamp(filename: &str, now: &mut flexi_logger::DeferredNow) -> String {
+fn resolve_timestamp(filename: &str, now: &ZonedDateTime) -> String {
     if !filename.contains(TIMESTAMP_TOKEN) {
         return filename.to_string();
     }
-    let stamp = now.format("%Y%m%d-%H%M%S").to_string();
+    let stamp = now.strftime("%Y%m%d-%H%M%S").to_string();
     filename.replace(TIMESTAMP_TOKEN, &stamp)
 }
 
@@ -504,13 +504,13 @@ mod tests {
 
     #[test]
     fn timestamp_is_resolved_in_the_file_name() {
-        let mut now = flexi_logger::DeferredNow::new();
-        let expected = now.format("/tmp/cap_%Y%m%d-%H%M%S.wav").to_string();
+        let now = ZonedDateTime::now();
+        let expected = now.strftime("/tmp/cap_%Y%m%d-%H%M%S.wav").to_string();
         assert_eq!(
-            resolve_timestamp("/tmp/cap_$timestamp$.wav", &mut now),
+            resolve_timestamp("/tmp/cap_$timestamp$.wav", &now),
             expected
         );
-        assert_eq!(resolve_timestamp("/tmp/cap.wav", &mut now), "/tmp/cap.wav");
+        assert_eq!(resolve_timestamp("/tmp/cap.wav", &now), "/tmp/cap.wav");
     }
 
     #[test]
