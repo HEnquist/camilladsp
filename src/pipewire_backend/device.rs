@@ -1181,6 +1181,7 @@ impl CaptureDevice for PipeWireCaptureDevice {
                         else {
                             xtrace!("Capture status blocked, skip update.");
                         }
+                        crate::push_capture_audio_buffer(&capture_status_clone, &chunk);
                         crate::update_capture_signal_status(
                             &capture_status_clone,
                             &chunk_stats,
