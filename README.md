@@ -303,7 +303,8 @@ Feedback during the preview phase is very welcome and is the best time to influe
 
 Contributions are welcome, but it is worth understanding how this project is maintained before you
 start. CamillaDSP has a single long-term maintainer, and in practice all ongoing maintenance falls
-to that one person.
+to that one person. The general [contribution guidelines](CONTRIBUTING.md) apply, and this section
+adds what is specific to CamillaDSP.
 
 Every merged change cuts both ways. The benefit side is how many users actually want it: a feature
 that a large part of the user base will use is a very different proposition from one a single user
@@ -320,11 +321,13 @@ contributor. Code that works today is only the beginning.
 docs, or tightening an error message: just send it.
 
 **New features need to be discussed first.** Open an issue describing what you want and why, and
-agree on the approach before writing code. Please ask first, otherwise you risk spending a lot of
-time on something that will not be merged. Whether a feature is accepted depends not only on whether
-the code works, but on whether it is worth maintaining for years. If the expected maintenance burden
-is large compared to the likely benefit, it will not be merged even if the implementation is correct.
-It is up to you to convince the maintainer that a feature is worth adding.
+wait for a reply from the maintainer before writing code. A larger pull request without that
+discussion is closed, and opening the issue and the pull request right after each other does not
+count. Please ask first, otherwise you risk spending a lot of time on something that will not be
+merged. Whether a feature is accepted depends not only on whether the code works, but on whether it
+is worth maintaining for years. If the expected maintenance burden is large compared to the likely
+benefit, it will not be merged even if the implementation is correct. It is up to you to convince
+the maintainer that a feature is worth adding.
 
 **A fork is a legitimate home for some features.** There are several reasons a feature might be better
 off in a fork: it may be too niche to be worth the upkeep, it may complicate or worsen things for the
@@ -339,7 +342,7 @@ depends on the change, an urgent bug fix may go somewhere else than a new featur
 branch to target before starting work. This avoids basing changes on code that has already been
 reworked.
 
-**Using AI tools is fine, but steer them.** [AGENTS.md](AGENTS.md) describes the house style and the
+**Using AI tools is fine, bloat is not.** [AGENTS.md](AGENTS.md) describes the house style and the
 scope rules. Most coding agents read it automatically, otherwise point yours to it. Then challenge
 the result before opening a pull request: is this needed, can it be simpler?
 
