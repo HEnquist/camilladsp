@@ -29,6 +29,8 @@ to ask, an agent should stop and ask its user, who can then check with the maint
 ## Scope
 
 - Keep the diff as small as the change allows, and do only what the issue or PR is about.
+- Reuse existing code instead of adding a parallel version of it. Do not reformat lines the change
+  does not otherwise touch.
 - Fix problems where they originate, not with a workaround where they show up. If the root cause is
   out of scope, point it out instead of working around it.
 - Do not add new infrastructure without asking first. That includes test directories and harnesses,
@@ -38,8 +40,8 @@ to ask, an agent should stop and ask its user, who can then check with the maint
 - Do not guard against audio sample values that cannot occur in practice. Samples are nowhere near
   floating point overflow. Config values are different, they still need validation in
   `camilladsp-schema`.
-- Before finishing, go through the diff and ask for each part: is this needed, can it be simpler?
-  Repeat until cutting more would remove something of real value.
+- Before finishing, go through the diff and ask for each part: why is it here, does it belong in
+  this change, could it be smaller? Repeat until cutting more would remove something of real value.
 
 ## Breaking changes
 
@@ -79,7 +81,10 @@ updating, and scripts and tools that use the websocket API or the crates stop wo
 - A new parameter gets a line in the parameter list of its README section. Add a short paragraph
   only when the behaviour needs explaining.
 - Do not reword existing docs unless they are wrong.
-- No disclaimers about what is not guaranteed or has not been validated.
+- Link to the docs of the operating system, a device API or an upstream library instead of
+  restating them.
+- No disclaimers about what is not guaranteed or has not been validated, and no caveats for cases
+  that do not occur in practice.
 - Wrap Markdown prose at around 100 columns.
 - Changelog entries are one short line per change, under the version the change targets, or under
   an `Unreleased` heading if that is not decided yet.
@@ -88,8 +93,13 @@ updating, and scripts and tools that use the websocket API or the crates stop wo
 
 - Commit subjects are plain imperative sentences, like "Add monitor mode to the compressor", with no
   `feat:` style prefix.
-- Keep PR descriptions short: one summary line and a few bullets. No test logs.
-- Open an issue and agree on the approach before starting any larger change.
+- Keep PR descriptions short: one summary line and a few bullets. No test logs. Only make claims
+  that can be checked from the issue or PR itself.
+- Keep issue text short too: what is wrong, with a minimal repro or the key numbers. Leave out
+  background that does not change the fix. Have your user check any finding before it goes into
+  an issue.
+- A larger change needs an issue with a reply from the maintainer before any code is written. If
+  there is none, stop and tell your user, since a larger PR without it is closed.
 - Ask which branch to target before starting. It depends on the change and on where the project
   is in its release cycle.
 
