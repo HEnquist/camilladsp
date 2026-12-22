@@ -22,15 +22,17 @@ use std::path::{Path, PathBuf};
 /// Token in a FileWriter filename, replaced by the local time when the file is created.
 pub const TIMESTAMP_TOKEN: &str = "$timestamp$";
 
-/// The key that identifies an output file: its canonical parent directory
-/// joined with the file name.
-///
-/// The file itself need not exist, but its directory must.
+/// The canonical path of an output file.
+/// If the file does not exist yet, canonicalize its directory and append the filename.
 pub fn file_key(filename: &str) -> std::io::Result<PathBuf> {
     let path = Path::new(filename);
     let name = path
         .file_name()
         .ok_or_else(|| std::io::Error::other("the path has no file name"))?;
+    match path.canonicalize() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+        result => return result,
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
