@@ -24,6 +24,7 @@ use crate::filters::fftconv::ConvCoeffCache;
 use crate::mixer;
 use crate::processors;
 use crate::processors::Processor;
+use crate::processors::filewriter::WriterPool;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -427,7 +428,25 @@ impl Pipeline {
         filter_pool: Option<Arc<rayon::ThreadPool>>,
         coeff_cache: &mut ConvCoeffCache,
     ) -> Self {
+        Self::from_config_with_writers(
+            conf,
+            processing_params,
+            filter_pool,
+            coeff_cache,
+            &mut WriterPool::default(),
+        )
+    }
+
+    /// Use the same writer pool across pipeline rebuilds.
+    pub(crate) fn from_config_with_writers(
+        conf: config::Configuration,
+        processing_params: Arc<ProcessingParameters>,
+        filter_pool: Option<Arc<rayon::ThreadPool>>,
+        coeff_cache: &mut ConvCoeffCache,
+        writer_pool: &mut WriterPool,
+    ) -> Self {
         debug!("Build new pipeline");
+        writer_pool.start_build();
         trace!("Pipeline config {:?}", conf.pipeline);
         // Built first, so the filters read valid fader levels as they are created.
         let faders = Faders::from_config(&conf, processing_params.clone());
@@ -564,6 +583,16 @@ impl Pipeline {
                                     conf.devices.samplerate(),
                                 );
                                 Box::new(race) as Box<dyn Processor>
+                            }
+                            config::Processor::FileWriter { parameters, .. } => {
+                                let filewriter = processors::filewriter::FileWriter::from_config(
+                                    &step.name,
+                                    parameters,
+                                    conf.devices.samplerate(),
+                                    conf.devices.chunksize(),
+                                    writer_pool,
+                                );
+                                Box::new(filewriter) as Box<dyn Processor>
                             }
                         };
                         steps.push(PipelineStep::ProcessorStep(proc));

@@ -38,6 +38,7 @@ pub struct EnginePipeline {
     barrier: Arc<Barrier>,
     pb_handle: Box<thread::JoinHandle<()>>,
     cap_handle: Box<thread::JoinHandle<()>>,
+    proc_handle: thread::JoinHandle<()>,
     pb_ready: bool,
     cap_ready: bool,
     /// Set to Inactive by `stop`, once both device threads are gone.
@@ -60,10 +61,10 @@ impl EnginePipeline {
     }
 
     /// Tell the capture thread to exit, release the startup barrier if we are
-    /// still starting (so the device/processing threads unblock), then join the
-    /// capture and playback threads.
+    /// still starting (so the device/processing threads unblock), then join all
+    /// three threads.
     ///
-    /// The state goes to Inactive here and nowhere else, after both joins. A
+    /// The state goes to Inactive here and nowhere else, after all joins. A
     /// device thread that set it on its way out would publish it while the
     /// other side was still closing its device, and before the supervisor had
     /// recorded why the session stopped. Inactive means both devices are
@@ -83,6 +84,8 @@ impl EnginePipeline {
         self.pb_handle.join().unwrap();
         trace!("Wait for capture thread to exit..");
         self.cap_handle.join().unwrap();
+        // Processing drains the FileWriters after sending end-of-stream to playback.
+        self.proc_handle.join().unwrap();
         crate::set_capture_state(&self.capture_status, ProcessingState::Inactive);
     }
 
@@ -154,7 +157,7 @@ pub fn start_pipeline(
         .store(false, Ordering::Relaxed);
 
     // Processing thread
-    processing::run_processing(
+    let proc_handle = processing::run_processing(
         active_config.clone(),
         barrier.clone(),
         tx_pb,
@@ -202,6 +205,7 @@ pub fn start_pipeline(
         barrier,
         pb_handle,
         cap_handle,
+        proc_handle,
         pb_ready: false,
         cap_ready: false,
         capture_status: status_structs.capture.clone(),
