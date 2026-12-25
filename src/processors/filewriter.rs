@@ -95,8 +95,7 @@ impl WriterPool {
 
     /// Get a sender to the writer for these parameters, starting one if needed.
     fn sender(&mut self, key: WriterKey, nbr_channels: usize) -> WriterSender {
-        let path =
-            file_key(&key.params.filename).unwrap_or_else(|_| PathBuf::from(&key.params.filename));
+        let path = PathBuf::from(&key.params.filename);
         let predecessor = match self.entries.get_mut(&path) {
             Some(entry) if entry.key == key => {
                 debug!(
