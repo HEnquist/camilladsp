@@ -8,7 +8,10 @@ assignees: ''
 ---
 
 <!--
-New features need to be agreed on here before any code is written.
+New features need to be discussed here, with a reply from the maintainer,
+before any code is written.
+Keep it short: the problem, a minimal example or the key numbers,
+and how much it matters to you in one sentence.
 CamillaDSP has a single maintainer, who has to keep every merged feature working for years.
 If the expected maintenance burden is large compared to the likely benefit,
 a feature will not be added, even when someone offers to write it.
