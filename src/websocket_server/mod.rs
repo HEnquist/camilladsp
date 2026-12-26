@@ -1693,6 +1693,15 @@ fn handle_command(
     }
 }
 
+fn spectrum_samplerate(shared_data: &SharedData, side: SpectrumSide) -> Option<usize> {
+    let config = shared_data.active_config.lock();
+    let devices = &config.as_ref()?.devices;
+    Some(match side {
+        SpectrumSide::Capture => crate::audiodevice::effective_capture_samplerate(devices),
+        SpectrumSide::Playback => devices.samplerate(),
+    })
+}
+
 fn make_spectrum_subscription(
     sub: SpectrumSubscription,
     shared_data: &SharedData,
@@ -1714,15 +1723,8 @@ fn make_spectrum_subscription(
             message: "max_rate must be > 0".to_string(),
         });
     }
-    let samplerate = shared_data
-        .active_config
-        .lock()
-        .as_ref()
-        .map(|c| c.devices.samplerate())
-        .unwrap_or(0);
-    if samplerate == 0 {
-        return Err(WsResult::ProcessingNotRunningError);
-    }
+    let samplerate =
+        spectrum_samplerate(shared_data, sub.side).ok_or(WsResult::ProcessingNotRunningError)?;
 
     // Only a request that is going to be served starts filling the audio ring
     // buffer of its side, since the flag is sticky and the filling costs a pass
@@ -1769,18 +1771,12 @@ fn handle_get_spectrum(req: SpectrumRequest, shared_data: &SharedData) -> WsRepl
             value: None,
         };
     }
-    let samplerate = shared_data
-        .active_config
-        .lock()
-        .as_ref()
-        .map(|c| c.devices.samplerate())
-        .unwrap_or(0);
-    if samplerate == 0 {
+    let Some(samplerate) = spectrum_samplerate(shared_data, req.side) else {
         return WsReply::GetSpectrum {
             result: WsResult::ProcessingNotRunningError,
             value: None,
         };
-    }
+    };
 
     // Only a request that is going to be served starts filling the audio ring
     // buffer of its side, since the flag is sticky. The history this request

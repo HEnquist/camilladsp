@@ -191,24 +191,20 @@ def test_the_resampled_tone_keeps_its_frequency(control_cdsp):
     assert magnitude == pytest.approx(TONE_DB, abs=0.5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="capture spectrum bins are computed at samplerate, but the buffer holds "
-    "capture_samplerate audio, so the frequencies come out scaled by the ratio",
+@pytest.mark.parametrize(
+    "settings", [NO_RATE_ADJUST, NO_RESAMPLER], ids=["resampling", "no-resampler"]
 )
-def test_the_capture_spectrum_keeps_the_tone_frequency(control_cdsp):
-    """The capture side of the spectrum is wrong whenever the two rates differ.
+def test_the_capture_spectrum_keeps_the_tone_frequency(control_cdsp, settings):
+    """The capture buffer holds 96 kHz audio before resampling, or 48 kHz without it."""
+    cdsp = start(control_cdsp, settings)
+    one_shot = spectrum(cdsp, side="capture")
+    client = cdsp.new_client()
+    client.send(
+        "SubscribeSpectrum", {**SPECTRUM_REQUEST, "side": "capture", "max_rate": 20.0}
+    )
+    _, event = client.recv_events(1)[0]
+    client.stop_subscription()
 
-    Every backend pushes the chunk into the spectrum buffer before resampling it, see
-    `src/alsa_backend/device.rs:1060` and the same two lines in the CoreAudio, WASAPI, file
-    and dummy devices, so that buffer holds audio at `capture_samplerate`. But
-    `handle_get_spectrum` takes its rate from `devices.samplerate` for both sides,
-    `src/websocket_server/mod.rs:1994`, so the bin frequencies are scaled by
-    samplerate / capture_samplerate: this 984 Hz tone reads as 492 Hz on a 96 kHz capture.
-
-    Nothing in CamillaDSP is affected by it, only what a GUI draws, and the fix is a rate
-    per side rather than one for both. Written as a strict xfail because the behaviour is
-    wrong rather than intended, so this goes red and asks to be unmarked once it is fixed.
-    """
-    frequency, _ = peak_of(spectrum(start(control_cdsp), side="capture"))
-    assert frequency == pytest.approx(TONE_HZ, rel=BIN_TOLERANCE)
+    for data in (one_shot, event):
+        frequency, _ = peak_of(data)
+        assert frequency == pytest.approx(TONE_HZ, rel=BIN_TOLERANCE)
