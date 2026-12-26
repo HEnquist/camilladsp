@@ -1736,7 +1736,9 @@ fn make_spectrum_subscription(
             SpectrumSide::Playback => devices.playback.channels(),
         }
     };
+    // The count is 0 when it is unknown, for a wav file that can no longer be read.
     if let Some(ch) = sub.channel
+        && n_ch > 0
         && ch >= n_ch
     {
         return Err(WsResult::InvalidRequestError {
