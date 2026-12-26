@@ -14,9 +14,14 @@ loss and the analyser is behaving as designed. Moving the tone onto a bin centre
 makes the level assertable at all, so do not "simplify" this back to a round 1 kHz.
 """
 
+import os
 import time
+import wave
 
 import pytest
+
+from conftest import DUMMY_PLAYBACK, FILE_CAPTURE, FILE_PLAYBACK, SAMPLERATE, sine_samples
+from swdevices import encode, wav_capture
 
 TONE_HZ = 984.375
 CAPTURE_PEAK_DB = -6.0
@@ -179,6 +184,47 @@ def test_no_spectrum_without_a_running_pipeline(start_cdsp):
         cdsp.send_raw("SubscribeSpectrum", {**REQUEST, "max_rate": 20.0})["result"]
         == "ProcessingNotRunningError"
     )
+
+
+@pytest.mark.parametrize("side", ["capture", "playback"])
+def test_subscription_channel_is_checked_before_the_buffer_fills(cdsp, side):
+    client = cdsp.new_client()
+    request = {**REQUEST, "side": side, "channel": 2}
+    reply = client.send_raw("SubscribeSpectrum", request)
+    assert reply["result"] == "InvalidRequestError"
+    assert reply["message"] == "Channel 2 out of range (2 channels available)"
+    assert client.send("GetState") == "Running"
+
+    client.send("SubscribeSpectrum", {**request, "channel": 1})
+    client.recv_events(1, timeout=10.0)
+    client.stop_subscription()
+
+
+def test_subscribing_works_after_the_captured_wav_file_is_removed(
+    start_cdsp, config_file, tmp_path
+):
+    """A `WavFile` capture reads its channel count from the file on every request.
+
+    Once the file is gone the count is unknown, and that must not reject a valid channel.
+    The capture has the file open already, so the audio keeps coming.
+    """
+    source = str(tmp_path / "source.wav")
+    with wave.open(source, "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(SAMPLERATE)
+        wav.writeframes(encode("S16_LE", sine_samples(30.0)))
+    config = config_file(
+        {FILE_CAPTURE: wav_capture(source), FILE_PLAYBACK: DUMMY_PLAYBACK},
+        base="file_devices.yml",
+    )
+    cdsp = start_cdsp(config=config)
+    os.remove(source)
+
+    client = cdsp.new_client()
+    client.send("SubscribeSpectrum", {**REQUEST, "channel": 1})
+    client.recv_events(1, timeout=10.0)
+    client.stop_subscription()
 
 
 def test_subscribed_spectra_peak_at_the_generator_frequency(cdsp):
