@@ -407,16 +407,16 @@ impl LevelFit {
 
     /// The mean of the speed integral at the levels.
     fn mean_speed_integral(&self) -> Option<f64> {
-        (self.n > 0).then(|| self.sum_speed_integral / self.n as f64)
+        (self.n > 0).then_some(self.sum_speed_integral / self.n as f64)
     }
 
     fn average(&self) -> Option<f64> {
-        (self.n > 0).then(|| self.sum_l / self.n as f64)
+        (self.n > 0).then_some(self.sum_l / self.n as f64)
     }
 
     /// The mean time of the levels.
     fn mean_t(&self) -> Option<f64> {
-        (self.n > 0).then(|| self.sum_t / self.n as f64)
+        (self.n > 0).then_some(self.sum_t / self.n as f64)
     }
 
     /// The mean time between levels, for levels that come at an even pace.
