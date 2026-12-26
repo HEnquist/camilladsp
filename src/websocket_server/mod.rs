@@ -1714,14 +1714,21 @@ fn make_spectrum_subscription(
             message: "max_rate must be > 0".to_string(),
         });
     }
-    let samplerate = shared_data
-        .active_config
-        .lock()
-        .as_ref()
-        .map(|c| c.devices.samplerate())
-        .unwrap_or(0);
-    if samplerate == 0 {
-        return Err(WsResult::ProcessingNotRunningError);
+    let (samplerate, n_ch) = {
+        let config = shared_data.active_config.lock();
+        let config = config.as_ref().ok_or(WsResult::ProcessingNotRunningError)?;
+        let n_ch = match sub.side {
+            SpectrumSide::Capture => config.devices.capture.channels(),
+            SpectrumSide::Playback => config.devices.playback.channels(),
+        };
+        (config.devices.samplerate(), n_ch)
+    };
+    if let Some(ch) = sub.channel
+        && ch >= n_ch
+    {
+        return Err(WsResult::InvalidRequestError {
+            message: format!("Channel {ch} out of range ({n_ch} channels available)"),
+        });
     }
 
     // Only a request that is going to be served starts filling the audio ring
