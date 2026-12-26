@@ -181,6 +181,20 @@ def test_no_spectrum_without_a_running_pipeline(start_cdsp):
     )
 
 
+@pytest.mark.parametrize("side", ["capture", "playback"])
+def test_subscription_channel_is_checked_before_the_buffer_fills(cdsp, side):
+    client = cdsp.new_client()
+    request = {**REQUEST, "side": side, "channel": 2}
+    reply = client.send_raw("SubscribeSpectrum", request)
+    assert reply["result"] == "InvalidRequestError"
+    assert reply["message"] == "Channel 2 out of range (2 channels available)"
+    assert client.send("GetState") == "Running"
+
+    client.send("SubscribeSpectrum", {**request, "channel": 1})
+    client.recv_events(1, timeout=10.0)
+    client.stop_subscription()
+
+
 def test_subscribed_spectra_peak_at_the_generator_frequency(cdsp):
     client = cdsp.new_client()
     assert client.send_raw("SubscribeSpectrum", {**REQUEST, "max_rate": 20.0})["result"] == "Ok"

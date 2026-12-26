@@ -1725,6 +1725,24 @@ fn make_spectrum_subscription(
     }
     let samplerate =
         spectrum_samplerate(shared_data, sub.side).ok_or(WsResult::ProcessingNotRunningError)?;
+    let n_ch = {
+        let config = shared_data.active_config.lock();
+        let devices = &config
+            .as_ref()
+            .ok_or(WsResult::ProcessingNotRunningError)?
+            .devices;
+        match sub.side {
+            SpectrumSide::Capture => devices.capture.channels(),
+            SpectrumSide::Playback => devices.playback.channels(),
+        }
+    };
+    if let Some(ch) = sub.channel
+        && ch >= n_ch
+    {
+        return Err(WsResult::InvalidRequestError {
+            message: format!("Channel {ch} out of range ({n_ch} channels available)"),
+        });
+    }
 
     // Only a request that is going to be served starts filling the audio ring
     // buffer of its side, since the flag is sticky and the filling costs a pass
