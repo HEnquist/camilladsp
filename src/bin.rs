@@ -14,112 +14,102 @@
 // Mozilla Public License along with this program. If not, see
 // <https://www.gnu.org/licenses/> and <https://www.mozilla.org/MPL/2.0/>.
 
-#[cfg(target_os = "linux")]
-extern crate alsa;
-extern crate camillalib;
-extern crate clap;
-#[cfg(feature = "pulse-backend")]
-extern crate libpulse_binding as pulse;
-#[cfg(feature = "pulse-backend")]
-extern crate libpulse_simple_binding as psimple;
-extern crate parking_lot;
-extern crate rand;
-extern crate rand_distr;
-extern crate realfft;
-extern crate rubato;
-extern crate serde;
-extern crate serde_with;
-extern crate signal_hook;
-#[cfg(feature = "websocket")]
-extern crate tungstenite;
-
-extern crate chrono;
-extern crate flexi_logger;
 #[macro_use]
 extern crate log;
 
-use clap::{Arg, ArgAction, Command, crate_authors, crate_description, crate_name, crate_version};
-use crossbeam_channel::select;
+use clap::{Arg, ArgAction, Command, crate_authors, crate_description, crate_version};
 use git_version::git_version;
-use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
-use std::env;
-use std::path::PathBuf;
-#[cfg(any(windows, feature = "websocket"))]
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Barrier};
-use std::thread;
-#[cfg(any(windows, feature = "websocket"))]
-use std::time::Duration;
-
-use flexi_logger::DeferredNow;
-use log::Record;
-#[cfg(not(windows))]
-use signal_hook::consts::TERM_SIGNALS;
-#[cfg(not(windows))]
-use signal_hook::consts::signal::*;
-#[cfg(not(windows))]
-use signal_hook::iterator::{SignalsInfo, exfiltrator::SignalOnly};
-
-use camillalib::Res;
-
-use camillalib::ControllerMessage;
-use camillalib::audiodevice;
-use camillalib::config;
-use camillalib::processing;
-#[cfg(feature = "websocket")]
-use camillalib::socketserver;
-use camillalib::statefile;
-use camillalib::utils::countertimer;
-#[cfg(feature = "websocket")]
+use std::io::IsTerminal;
 use std::net::IpAddr;
+use std::path::PathBuf;
 
-use camillalib::{
-    CaptureStatus, CommandMessage, ExitState, PlaybackStatus, ProcessingParameters,
-    ProcessingState, ProcessingStatus, SharedConfigs, StatusMessage, StatusStructs, StopReason,
-    list_supported_devices,
+use dont_stop_me_now::{Builder, FileOptions, Format, Line, LocalTime, TimeFormat};
+use log::{Level, LevelFilter};
+
+use camilladsp::config;
+use camilladsp::engine::{EXIT_BAD_CONFIG, EXIT_OK, EngineConfig, run_engine};
+use camilladsp::statefile;
+use camilladsp::{ProcessingParameters, list_supported_devices};
+
+const GIT_HASH: &str = git_version!(fallback = "unknown");
+// Display name. The package name from crate_name!() is the lowercase "camilladsp".
+const APP_NAME: &str = "CamillaDSP";
+
+// The format for log files, and for stderr when it is not a terminal:
+// `2026-12-16 14:03:27.123456 WARN  [camilladsp::module] <src/module.rs:42> message`
+const LOG_FORMAT: Format = Format {
+    time: TimeFormat::Local,
+    level: true,
+    module_path: true,
+    location: true,
 };
 
-const EXIT_BAD_CONFIG: i32 = 101; // Error in config file
-const EXIT_PROCESSING_ERROR: i32 = 102; // Error from processing
-const EXIT_FORCED: i32 = 103; // Exit was forced by a second SIGINT
-const EXIT_OK: i32 = 0; // All ok
-const GIT_HASH: &str = git_version!(fallback = "unknown");
-
-// Customized version of `colored_opt_format` from flexi_logger.
-fn custom_colored_logger_format(
-    w: &mut dyn std::io::Write,
-    now: &mut DeferredNow,
-    record: &Record,
-) -> Result<(), std::io::Error> {
-    let level = record.level();
+// The same as `LOG_FORMAT`, with the level coloured for a terminal.
+fn colored_log_format(w: &mut dyn std::io::Write, line: &Line) -> std::io::Result<()> {
+    const RESET: &str = "\x1b[0m";
+    // Colours from the 256-colour palette, with info left uncoloured.
+    let color = match line.level {
+        Level::Error => "\x1b[38;5;196m",
+        Level::Warn => "\x1b[38;5;208m",
+        Level::Info => "",
+        Level::Debug => "\x1b[38;5;27m",
+        Level::Trace => "\x1b[38;5;8m",
+    };
     write!(
         w,
-        "{} {:<5} [{}] <{}:{}> {}",
-        now.now().format("%Y-%m-%d %H:%M:%S%.6f"),
-        flexi_logger::style(level).paint(level.to_string()),
-        record.module_path().unwrap_or("*unknown module*"),
-        record.file().unwrap_or("*unknown file*"),
-        record.line().unwrap_or(0),
-        &record.args()
-    )
+        "{} {color}{:<5}{RESET} [{}] ",
+        LocalTime(line.time),
+        line.level,
+        line.module_path.unwrap_or("?"),
+    )?;
+    match (line.file, line.line) {
+        (Some(file), Some(nbr)) => write!(w, "<{file}:{nbr}> ")?,
+        (Some(file), None) => write!(w, "<{file}> ")?,
+        (None, _) => {}
+    }
+    w.write_all(line.message.as_bytes())?;
+    if line.truncated {
+        w.write_all(b" [cut off]")?;
+    }
+    Ok(())
 }
 
-// Customized version of `opt_format` from flexi_logger.
-pub fn custom_logger_format(
-    w: &mut dyn std::io::Write,
-    now: &mut DeferredNow,
-    record: &Record,
-) -> Result<(), std::io::Error> {
-    write!(
-        w,
-        "{} {:<5} [{}] <{}:{}> {}",
-        now.now().format("%Y-%m-%d %H:%M:%S%.6f"),
-        record.level(),
-        record.module_path().unwrap_or("*unknown module*"),
-        record.file().unwrap_or("*unknown file*"),
-        record.line().unwrap_or(0),
-        &record.args()
-    )
+// Windows consoles only interpret ANSI colour codes once virtual terminal processing is enabled.
+#[cfg(windows)]
+fn enable_ansi_colors() {
+    use windows::Win32::System::Console::{
+        CONSOLE_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle,
+        STD_ERROR_HANDLE, SetConsoleMode,
+    };
+    unsafe {
+        if let Ok(handle) = GetStdHandle(STD_ERROR_HANDLE) {
+            let mut mode = CONSOLE_MODE::default();
+            if GetConsoleMode(handle, &mut mode).is_ok() {
+                let _ = SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_ansi_colors() {}
+
+// Parses a log specification such as `info, camilladsp::wasapi_backend=trace`.
+// The bare level applies to all modules not listed, and is `info` when left out.
+fn parse_log_spec(spec: &str) -> Result<(LevelFilter, Vec<(String, LevelFilter)>), String> {
+    let invalid = |part: &str| format!("invalid part '{part}'");
+    let mut level = LevelFilter::Info;
+    let mut modules = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('=') {
+            Some((module, module_level)) => {
+                let module_level = module_level.trim().parse().map_err(|_| invalid(part))?;
+                modules.push((module.trim().to_string(), module_level));
+            }
+            None => level = part.parse().map_err(|_| invalid(part))?,
+        }
+    }
+    Ok((level, modules))
 }
 
 fn parse_gain_value(v: &str) -> Result<f32, String> {
@@ -131,380 +121,49 @@ fn parse_gain_value(v: &str) -> Result<f32, String> {
     Err(String::from("Must be a number between -120 and +20"))
 }
 
-fn run(
-    shared_configs: SharedConfigs,
-    status_structs: StatusStructs,
-    rx_ctrl: crossbeam_channel::Receiver<ControllerMessage>,
-) -> Res<ExitState> {
-    let mut is_starting = true;
-    let mut active_config = match shared_configs.active.lock().clone() {
-        Some(cfg) => cfg,
-        None => {
-            error!("Tried to start without config!");
-            return Ok(ExitState::Exit);
-        }
-    };
-    let (tx_pb, rx_pb) = crossbeam_channel::bounded(active_config.devices.queuelimit());
-    let (tx_cap, rx_cap) = crossbeam_channel::bounded(active_config.devices.queuelimit());
-
-    let (tx_status, rx_status) = crossbeam_channel::unbounded();
-    let tx_status_pb = tx_status.clone();
-    let tx_status_cap = tx_status;
-
-    let (tx_command_cap, rx_command_cap) = crossbeam_channel::unbounded();
-    let (tx_pipeconf, rx_pipeconf) = crossbeam_channel::unbounded();
-
-    let barrier = Arc::new(Barrier::new(4));
-    let barrier_pb = barrier.clone();
-    let barrier_cap = barrier.clone();
-    let barrier_proc = barrier.clone();
-
-    let conf_pb = active_config.clone();
-    let conf_cap = active_config.clone();
-    let conf_proc = active_config.clone();
-
-    // Processing thread
-    processing::run_processing(
-        conf_proc,
-        barrier_proc,
-        tx_pb,
-        rx_cap,
-        rx_pipeconf,
-        status_structs.processing.clone(),
-    );
-
-    // Playback thread
-    let mut playback_dev = audiodevice::new_playback_device(conf_pb.devices);
-    let pb_handle = playback_dev
-        .start(rx_pb, barrier_pb, tx_status_pb, status_structs.playback)
-        .unwrap();
-
-    let used_channels = config::used_capture_channels(&active_config);
-    debug!("Using channels {used_channels:?}");
-    {
-        let mut capture_status = status_structs.capture.write();
-        capture_status.state = ProcessingState::Starting;
-        capture_status.used_channels = used_channels;
-    }
-
-    // Capture thread
-    let mut capture_dev = audiodevice::new_capture_device(conf_cap.devices);
-    let cap_handle = capture_dev
-        .start(
-            tx_cap,
-            barrier_cap,
-            tx_status_cap,
-            rx_command_cap,
-            status_structs.capture.clone(),
-            status_structs.processing.clone(),
-        )
-        .unwrap();
-
-    let mut pb_ready = false;
-    let mut cap_ready = false;
-
-    loop {
-        // If startup procedure is not finished, do not process config change or exit
-        let ctrl_ch = if is_starting {
-            crossbeam_channel::never()
-        } else {
-            rx_ctrl.clone()
-        };
-        select! {
-            recv(ctrl_ch) -> msg  => {
-                match msg {
-                    Ok(ControllerMessage::ConfigChanged(new_conf)) => {
-                        if !ctrl_ch.is_empty() {
-                            debug!("Dropping config change command since there are more commands in the queue");
-                            continue;
-                        }
-                        status_structs.processing.set_processing_load(0.0);
-                        status_structs.processing.set_resampler_load(0.0);
-                        let comp = config::config_diff(&active_config, &new_conf);
-                        match comp {
-                            config::ConfigChange::Pipeline
-                            | config::ConfigChange::MixerParameters
-                            | config::ConfigChange::FilterParameters { .. } => {
-                                tx_pipeconf.send((comp, *new_conf.clone())).unwrap();
-                                active_config = *new_conf;
-                                *shared_configs.active.lock() = Some(active_config.clone());
-                                let used_channels = config::used_capture_channels(&active_config);
-                                debug!("Using channels {used_channels:?}");
-                                status_structs.capture.write().used_channels = used_channels;
-                                debug!("Sent changes to pipeline");
-                            }
-                            config::ConfigChange::Devices => {
-                                debug!("Devices changed, restart required.");
-                                if tx_command_cap.send(CommandMessage::Exit).is_err() {
-                                    debug!("Capture thread has already exited");
-                                }
-                                trace!("Wait for playback thread to exit..");
-                                pb_handle.join().unwrap();
-                                trace!("Wait for capture thread to exit..");
-                                cap_handle.join().unwrap();
-                                *shared_configs.active.lock() = Some(*new_conf);
-                                trace!("All threads stopped, returning");
-                                return Ok(ExitState::Restart);
-                            }
-                            config::ConfigChange::None => {
-                                debug!("No changes in config.");
-                            }
-                        };
-                    },
-                    Ok(ControllerMessage::Stop) => {
-                        debug!("Stop requested...");
-                        if tx_command_cap.send(CommandMessage::Exit).is_err() {
-                            debug!("Capture thread has already exited");
-                        }
-                        trace!("Wait for playback thread to exit..");
-                        pb_handle.join().unwrap();
-                        trace!("Wait for capture thread to exit..");
-                        cap_handle.join().unwrap();
-                        {
-                            let mut active_cfg_shared = shared_configs.active.lock();
-                            let mut prev_cfg_shared = shared_configs.previous.lock();
-                            *active_cfg_shared = None;
-                            *prev_cfg_shared = Some(active_config);
-                        }
-                        trace!("All threads stopped, stopping");
-                        return Ok(ExitState::Restart);
-                    },
-                    Ok(ControllerMessage::Exit) => {
-                        debug!("Exit requested...");
-                        if tx_command_cap.send(CommandMessage::Exit).is_err() {
-                            debug!("Capture thread has already exited");
-                        }
-                        trace!("Wait for playback thread to exit..");
-                        pb_handle.join().unwrap();
-                        trace!("Wait for capture thread to exit..");
-                        cap_handle.join().unwrap();
-                        *shared_configs.previous.lock() = Some(active_config);
-                        trace!("All threads stopped, exiting");
-                        return Ok(ExitState::Exit);
-                    },
-                    Err(err) => {
-                        return Err(Box::new(err));
-                    }
-                }
-            },
-            recv(rx_status) -> msg => {
-                match msg {
-                    Ok(msg) => match msg {
-                        StatusMessage::PlaybackReady => {
-                            debug!("Playback thread ready to start");
-                            pb_ready = true;
-                            if cap_ready {
-                                debug!("Both capture and playback ready, release barrier");
-                                barrier.wait();
-                                debug!("Supervisor loop starts now!");
-                                is_starting = false;
-                            }
-                        }
-                        StatusMessage::CaptureReady => {
-                            debug!("Capture thread ready to start");
-                            cap_ready = true;
-                            if pb_ready {
-                                debug!("Both capture and playback ready, release barrier");
-                                barrier.wait();
-                                debug!("Supervisor loop starts now!");
-                                is_starting = false;
-                                status_structs.status.write().stop_reason = StopReason::None;
-                            }
-                        }
-                        StatusMessage::PlaybackError(message) => {
-                            error!("Playback error: {message}");
-                            if tx_command_cap.send(CommandMessage::Exit).is_err() {
-                                debug!("Capture thread has already exited");
-                            }
-                            if is_starting {
-                                debug!("Error while starting, release barrier");
-                                barrier.wait();
-                            }
-                            debug!("Wait for capture thread to exit..");
-                            status_structs.status.write().stop_reason = StopReason::PlaybackError(message);
-                            cap_handle.join().unwrap();
-                            {
-                                let mut active_cfg_shared = shared_configs.active.lock();
-                                let mut prev_cfg_shared = shared_configs.previous.lock();
-                                *active_cfg_shared = None;
-                                *prev_cfg_shared = Some(active_config);
-                            }
-                            status_structs.capture.write().state = ProcessingState::Inactive;
-                            trace!("All threads stopped, returning");
-                            return Ok(ExitState::Restart);
-                        }
-                        StatusMessage::CaptureError(message) => {
-                            error!("Capture error: {message}");
-                            if is_starting {
-                                debug!("Error while starting, release barrier");
-                                barrier.wait();
-                            }
-                            debug!("Wait for playback thread to exit..");
-                            status_structs.status.write().stop_reason = StopReason::CaptureError(message);
-                            pb_handle.join().unwrap();
-                            {
-                                let mut active_cfg_shared = shared_configs.active.lock();
-                                let mut prev_cfg_shared = shared_configs.previous.lock();
-                                *active_cfg_shared = None;
-                                *prev_cfg_shared = Some(active_config);
-                            }
-                            status_structs.capture.write().state = ProcessingState::Inactive;
-                            trace!("All threads stopped, returning");
-                            return Ok(ExitState::Restart);
-                        }
-                        StatusMessage::PlaybackFormatChange(rate) => {
-                            error!("Playback stopped due to external format change");
-                            if tx_command_cap.send(CommandMessage::Exit).is_err() {
-                                debug!("Capture thread has already exited");
-                            }
-                            if is_starting {
-                                debug!("Error while starting, release barrier");
-                                barrier.wait();
-                            }
-                            debug!("Wait for capture thread to exit..");
-                            status_structs.status.write().stop_reason =
-                                StopReason::PlaybackFormatChange(rate);
-                            cap_handle.join().unwrap();
-                            {
-                                let mut active_cfg_shared = shared_configs.active.lock();
-                                let mut prev_cfg_shared = shared_configs.previous.lock();
-                                *active_cfg_shared = None;
-                                *prev_cfg_shared = Some(active_config);
-                            }
-                            status_structs.capture.write().state = ProcessingState::Inactive;
-                            trace!("All threads stopped, returning");
-                            return Ok(ExitState::Restart);
-                        }
-                        StatusMessage::CaptureFormatChange(rate) => {
-                            error!("Capture stopped due to external format change");
-                            if is_starting {
-                                debug!("Error while starting, release barrier");
-                                barrier.wait();
-                            }
-                            status_structs.status.write().stop_reason =
-                                StopReason::CaptureFormatChange(rate);
-                            debug!("Wait for playback thread to exit..");
-                            pb_handle.join().unwrap();
-                            {
-                                let mut active_cfg_shared = shared_configs.active.lock();
-                                let mut prev_cfg_shared = shared_configs.previous.lock();
-                                *active_cfg_shared = None;
-                                *prev_cfg_shared = Some(active_config);
-                            }
-                            status_structs.capture.write().state = ProcessingState::Inactive;
-                            trace!("All threads stopped, returning");
-                            return Ok(ExitState::Restart);
-                        }
-                        StatusMessage::PlaybackDone => {
-                            info!("Playback finished");
-                            {
-                                let stat = status_structs.status.upgradable_read();
-                                if stat.stop_reason == StopReason::None {
-                                    RwLockUpgradableReadGuard::upgrade(stat).stop_reason = StopReason::Done;
-                                }
-                            }
-                            {
-                                let mut active_cfg_shared = shared_configs.active.lock();
-                                let mut prev_cfg_shared = shared_configs.previous.lock();
-                                *active_cfg_shared = None;
-                                *prev_cfg_shared = Some(active_config);
-                            }
-                            trace!("Wait for playback thread to exit..");
-                            pb_handle.join().unwrap();
-                            trace!("Wait for capture thread to exit..");
-                            cap_handle.join().unwrap();
-                            trace!("All threads stopped, returning");
-                            return Ok(ExitState::Restart);
-                        }
-                        StatusMessage::CaptureDone => {
-                            info!("Capture finished");
-                        }
-                        StatusMessage::SetSpeed(speed) => {
-                            debug!("SetSpeed message received");
-                            if tx_command_cap
-                                .send(CommandMessage::SetSpeed { speed })
-                                .is_err()
-                            {
-                                debug!("Capture thread has already exited");
-                            }
-                        }
-                        StatusMessage::SetVolume(vol) => {
-                            debug!("SetVolume message to  {vol} dB received");
-                            status_structs.processing.set_target_volume(0, vol);
-                        }
-                        StatusMessage::SetMute(mute) => {
-                            debug!("SetMute message to {mute} received");
-                            status_structs.processing.set_mute(0, mute);
-                        }
-                    },
-                    Err(err) => {
-                        warn!("Capture, Playback and Processing threads have exited: {err}");
-                        status_structs.status.write().stop_reason = StopReason::UnknownError(
-                            "Capture, Playback and Processing threads have exited".to_string(),
-                        );
-                        return Ok(ExitState::Restart);
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn main_process() -> i32 {
     let mut features = Vec::new();
-    if cfg!(feature = "pulse-backend") {
-        features.push("pulse-backend");
-    }
-    if cfg!(feature = "cpal-backend") {
-        features.push("cpal-backend");
-    }
-    if cfg!(feature = "jack-backend") {
-        features.push("jack-backend");
-    }
-    if cfg!(all(target_os = "linux", feature = "bluez-backend")) {
-        features.push("bluez-backend");
-    }
-    if cfg!(feature = "websocket") {
-        features.push("websocket");
-    }
     if cfg!(feature = "secure-websocket") {
         features.push("secure-websocket");
-    }
-    if cfg!(feature = "32bit") {
-        features.push("32bit");
     }
     if cfg!(feature = "debug") {
         features.push("debug");
     }
-    let featurelist = format!("Built with features: {}", features.join(", "));
+    let featurelist = if features.is_empty() {
+        "Built with features: none".to_string()
+    } else {
+        format!("Built with features: {}", features.join(", "))
+    };
+
+    // The sample precision is a rustc cfg rather than a Cargo feature, so it is
+    // reported separately to avoid implying it can be selected with --features.
+    let precision = if cfg!(camillafloat_f32) { "f32" } else { "f64" };
+    let precision_notice = format!("Sample precision: {precision}");
 
     let (pb_types, cap_types) = list_supported_devices();
     let playback_types = format!("Playback: {}", pb_types.join(", "));
     let capture_types = format!("Capture: {}", cap_types.join(", "));
 
-    let license_notice = if cfg!(feature = "asio-backend") {
-        "License: GPLv3 only (built with ASIO backend)".to_string()
-    } else {
-        "License: GPLv3 or MPL-2.0".to_string()
-    };
+    let license_notice = "License: GPLv3 or MPL-2.0".to_string();
 
     let version_with_hash: &'static str =
         Box::leak(format!("{} ({})", crate_version!(), GIT_HASH).into_boxed_str());
 
     let longabout = format!(
-        "{} v{} ({})\n{}\n{}\n\n{}\n\n{}\n\nSupported device types:\n{}\n{}",
-        crate_name!(),
+        "{} v{} ({})\n{}\n{}\n\n{}\n\n{}\n{}\n\nSupported device types:\n{}\n{}",
+        APP_NAME,
         crate_version!(),
         GIT_HASH,
         crate_authors!(),
         crate_description!(),
         license_notice,
         featurelist,
+        precision_notice,
         capture_types,
         playback_types
     );
 
-    let clapapp = Command::new("CamillaDSP")
+    let clapapp = Command::new(APP_NAME)
         .version(version_with_hash)
         .about(longabout)
         .author(crate_authors!())
@@ -722,9 +381,7 @@ fn main_process() -> i32 {
                     "F64_LE",
                 ])
                 .help("Override sample format of capture device in config"),
-        );
-    #[cfg(feature = "websocket")]
-    let clapapp = clapapp
+        )
         .arg(
             Arg::new("port")
                 .help("Port for websocket server")
@@ -806,66 +463,45 @@ fn main_process() -> i32 {
         loglevel = spec;
     }
 
-    let logger = if let Some(logfile) = matches.get_one::<String>("logfile") {
+    let (level, modules) =
+        parse_log_spec(loglevel).expect("The provided logger specification is invalid");
+    let mut logger = Builder::new(level);
+    for (module, module_level) in &modules {
+        logger = logger.module_level(module, *module_level);
+    }
+    if let Some(logfile) = matches.get_one::<String>("logfile") {
         let mut path = PathBuf::from(logfile);
         if !path.is_absolute() {
             let mut fullpath = std::env::current_dir().unwrap();
             fullpath.push(path);
             path = fullpath;
         }
-        let mut logger = flexi_logger::Logger::try_with_str(loglevel)
-            .expect("The provided logger specification is invalid")
-            .format(custom_logger_format)
-            .log_to_file(flexi_logger::FileSpec::try_from(path).unwrap())
-            .write_mode(flexi_logger::WriteMode::Async);
-
-        let cleanup = if let Some(keep_nbr) = matches.get_one::<u32>("log_keep_nbr") {
-            flexi_logger::Cleanup::KeepLogFiles(*keep_nbr as usize)
-        } else {
-            flexi_logger::Cleanup::Never
-        };
-
+        // With rotation the file is appended to, so the log of the previous run is kept until
+        // it is rotated. Without rotation it starts over.
+        let mut options = FileOptions::new(path);
         if let Some(rotate_size) = matches.get_one::<u32>("log_rotate_size") {
-            logger = logger.rotate(
-                flexi_logger::Criterion::Size(*rotate_size as u64),
-                flexi_logger::Naming::Timestamps,
-                cleanup,
-            );
+            options = options.rotate_size(*rotate_size as u64);
+            if let Some(keep_nbr) = matches.get_one::<u32>("log_keep_nbr") {
+                options = options.keep(*keep_nbr as usize);
+            }
+        } else {
+            options = options.append(false);
         }
-
-        logger.start().unwrap()
+        logger = logger.file(options).format(LOG_FORMAT);
+    } else if std::io::stderr().is_terminal() {
+        enable_ansi_colors();
+        logger = logger.format_fn(colored_log_format);
     } else {
-        flexi_logger::Logger::try_with_str(loglevel)
-            .expect("The provided logger specification is invalid")
-            .format(custom_colored_logger_format)
-            .set_palette("196;208;-;27;8".to_string())
-            .log_to_stderr()
-            .write_mode(flexi_logger::WriteMode::Async)
-            .start()
-            .unwrap()
-    };
+        logger = logger.format(LOG_FORMAT);
+    }
+    // Dropping the handle on return from this function writes out the queued messages.
+    let _logger = logger.start().unwrap();
     info!("CamillaDSP version {} ({})", crate_version!(), GIT_HASH);
     info!(
         "Running on {}, {}",
         std::env::consts::OS,
         std::env::consts::ARCH
     );
-    // logging examples
-    //trace!("trace message"); //with -vv
-    //debug!("debug message"); //with -v
-    //info!("info message");
-    //warn!("warn message");
-    //error!("error message");
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let _signal = unsafe {
-        signal_hook::low_level::register(signal_hook::consts::SIGHUP, || debug!("Received SIGHUP"))
-    };
-
-    #[cfg(target_os = "windows")]
-    wasapi::initialize_mta().unwrap();
-
-    let mut configname = matches.get_one::<String>("configfile").cloned();
 
     {
         let mut overrides = config::OVERRIDES.write();
@@ -887,7 +523,7 @@ fn main_process() -> i32 {
 
     let mut initial_volumes = if let Some(s) = &state {
         debug!("Using statefile for initial volume");
-        s.volume
+        s.volumes()
     } else {
         debug!("Using default initial volume");
         [
@@ -956,6 +592,7 @@ fn main_process() -> i32 {
     debug!("Initial mute: {initial_mutes:?}");
     debug!("Initial volume: {initial_volumes:?}");
 
+    let mut configname = matches.get_one::<String>("configfile").cloned();
     debug!("Read config file {configname:?}");
 
     if matches.get_flag("check") {
@@ -985,280 +622,71 @@ fn main_process() -> i32 {
 
     // All state variables are prepared, save to the statefile if needed
     if let Some(fname) = &statefilename {
-        let state_to_save = statefile::State {
-            config_path: configname.clone(),
-            volume: initial_volumes,
-            mute: initial_mutes,
-        };
-        if state.is_none() || state.map(|s| s != state_to_save).unwrap_or(false) {
-            statefile::save_state_to_file(fname, &state_to_save);
-        } else {
-            debug!("No change to state from {fname}, not overwriting.");
+        match statefile::State::new(configname.clone(), initial_mutes, initial_volumes) {
+            Ok(state_to_save) => {
+                if state.is_none() || state.map(|s| s != state_to_save).unwrap_or(false) {
+                    statefile::save_state_to_file(fname, &state_to_save);
+                } else {
+                    debug!("No change to state from {fname}, not overwriting.");
+                }
+            }
+            Err(err) => error!("Not saving state to '{fname}', error: {err}"),
         }
     }
 
-    let (tx_command, rx_command) = crossbeam_channel::bounded(10);
-    if let Some(path) = &configname {
-        match config::load_validate_config(path) {
-            Ok(conf) => {
-                debug!("Config is valid");
-                tx_command
-                    .send(ControllerMessage::ConfigChanged(Box::new(conf)))
-                    .unwrap();
-            }
-            Err(err) => {
-                error!("{err}");
-                debug!("Exiting due to config error");
-                return EXIT_BAD_CONFIG;
-            }
-        }
-    }
-
-    #[cfg(any(not(windows), feature = "websocket"))]
-    let active_config_path = Arc::new(Mutex::new(configname));
-
-    let tx_command_thread = tx_command.clone();
-
-    #[cfg(not(windows))]
-    let active_path_thread = active_config_path.clone();
-
-    #[cfg(not(windows))]
-    thread::spawn(move || {
-        let mut sigs = vec![SIGHUP, SIGUSR1];
-        sigs.extend(TERM_SIGNALS);
-        let mut signals = SignalsInfo::<SignalOnly>::new(&sigs).unwrap();
-        let mut exit_requested = false;
-        for info in &mut signals {
-            debug!("Received signal: {info}");
-            match info {
-                SIGHUP => {
-                    let path = (*active_path_thread.lock()).clone();
-                    if let Some(path) = path {
-                        match config::load_validate_config(path.as_str()) {
-                            Ok(conf) => {
-                                debug!("Config is valid");
-                                if let Err(e) = tx_command_thread
-                                    .try_send(ControllerMessage::ConfigChanged(Box::new(conf)))
-                                {
-                                    error!("Error sending reload message: {e}");
-                                }
-                            }
-                            Err(err) => {
-                                error!("Config error during reload: {err}");
-                            }
-                        };
-                    } else {
-                        error!("Config path not specified, cannot reload");
-                    }
-                }
-                SIGUSR1 => {
-                    if let Err(e) = tx_command_thread.try_send(ControllerMessage::Stop) {
-                        error!("Error sending stop message: {e}");
-                    }
-                }
-                _ => {
-                    if exit_requested {
-                        warn!("Forcing a shutdown");
-                        logger.flush();
-                        std::process::exit(EXIT_FORCED);
-                    }
-                    info!("Shutting down");
-                    exit_requested = true;
-                    if let Err(e) = tx_command_thread.try_send(ControllerMessage::Exit) {
-                        error!("Error sending exit message: {e}");
-                    }
-                }
-            };
-        }
-    });
-
-    #[cfg(windows)]
-    thread::spawn(move || {
-        // On windows we don't have signal_hook::iterator, so we just poll for signal...
-        const DELAY: Duration = Duration::from_millis(100);
-        let signal_exit = Arc::new(AtomicBool::new(false));
-        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&signal_exit)).unwrap();
-        let mut exit_requested = false;
-        loop {
-            if signal_exit.load(std::sync::atomic::Ordering::Relaxed) {
-                signal_exit.store(false, std::sync::atomic::Ordering::Relaxed);
-                if exit_requested {
-                    warn!("Forcing a shutdown");
-                    logger.flush();
-                    std::process::exit(EXIT_FORCED);
-                }
-                info!("Shutting down");
-                exit_requested = true;
-                if let Err(e) = tx_command_thread.try_send(ControllerMessage::Exit) {
-                    error!("Error sending exit message: {e}");
-                }
-            }
-            thread::sleep(DELAY);
-        }
-    });
-
-    let wait = matches.get_flag("wait");
-
-    let capture_status = Arc::new(RwLock::new(CaptureStatus {
-        measured_samplerate: 0,
-        update_interval: 1000,
-        signal_range: 0.0,
-        rate_adjust: 0.0,
-        state: ProcessingState::Inactive,
-        signal_rms: countertimer::ValueHistory::new(1024, 2),
-        signal_peak: countertimer::ValueHistory::new(1024, 2),
-        used_channels: Vec::new(),
-    }));
-    let playback_status = Arc::new(RwLock::new(PlaybackStatus {
-        buffer_level: 0,
-        clipped_samples: 0,
-        update_interval: 1000,
-        signal_rms: countertimer::ValueHistory::new(1024, 2),
-        signal_peak: countertimer::ValueHistory::new(1024, 2),
-    }));
-    let processing_params = Arc::new(ProcessingParameters::new(&initial_volumes, &initial_mutes));
-    let processing_status = Arc::new(RwLock::new(ProcessingStatus {
-        stop_reason: StopReason::None,
-    }));
-
-    let status_structs = StatusStructs {
-        capture: capture_status.clone(),
-        playback: playback_status.clone(),
-        processing: processing_params.clone(),
-        status: processing_status.clone(),
+    let engine_config = EngineConfig {
+        configname,
+        statefilename,
+        initial_volumes,
+        initial_mutes,
+        wait: matches.get_flag("wait"),
+        ws_port: matches.get_one::<usize>("port").copied(),
+        ws_address: matches
+            .get_one::<String>("address")
+            .cloned()
+            .unwrap_or("127.0.0.1".to_string()),
+        #[cfg(feature = "secure-websocket")]
+        ws_cert: matches.get_one::<String>("cert").cloned(),
+        #[cfg(feature = "secure-websocket")]
+        ws_pass: matches.get_one::<String>("pass").cloned(),
     };
-    let active_config = Arc::new(Mutex::new(None));
-    let previous_config = Arc::new(Mutex::new(None));
 
-    #[cfg(feature = "websocket")]
-    {
-        let (tx_state, rx_state) = crossbeam_channel::bounded(1);
-
-        let processing_params_clone = processing_params.clone();
-        let active_config_path_clone = active_config_path.clone();
-        let unsaved_state_changes = Arc::new(AtomicBool::new(false));
-
-        if let Some(port) = matches.get_one::<usize>("port") {
-            let serveraddress = matches
-                .get_one::<String>("address")
-                .cloned()
-                .unwrap_or("127.0.0.1".to_string());
-            let serverport = *port;
-
-            let shared_data = socketserver::SharedData {
-                active_config: active_config.clone(),
-                active_config_path,
-                previous_config: previous_config.clone(),
-                command_sender: tx_command,
-                capture_status,
-                playback_status,
-                processing_params,
-                processing_status,
-                state_change_notify: tx_state,
-                state_file_path: statefilename.clone(),
-                unsaved_state_change: unsaved_state_changes.clone(),
-            };
-            let server_params = socketserver::ServerParameters {
-                port: serverport,
-                address: &serveraddress,
-                #[cfg(feature = "secure-websocket")]
-                cert_file: matches.get_one::<String>("cert").map(|x| x.as_str()),
-                #[cfg(feature = "secure-websocket")]
-                cert_pass: matches.get_one::<String>("pass").map(|x| x.as_str()),
-            };
-            socketserver::start_server(server_params, shared_data);
-        }
-
-        if let Some(fname) = &statefilename {
-            let fname = fname.clone();
-
-            thread::spawn(move || {
-                loop {
-                    thread::sleep(Duration::from_millis(1000));
-                    match rx_state.recv() {
-                        Ok(()) => {
-                            debug!("saving state to {}", &fname);
-                            statefile::save_state(
-                                &fname,
-                                &active_config_path_clone,
-                                &processing_params_clone,
-                                &unsaved_state_changes,
-                            );
-                        }
-                        Err(_) => break,
-                    }
-                }
-            });
-        }
-    }
-
-    loop {
-        debug!("Wait for config");
-        loop {
-            let has_config = (*active_config.lock()).is_some();
-            let has_commands = !rx_command.is_empty();
-            if has_config && !has_commands {
-                debug!("New config is available and there are no queued commands, continuing");
-                break;
-            }
-            if !wait && !has_commands {
-                if !has_config {
-                    debug!(
-                        "Wait mode is disabled, there are no queued commands, and no new config. Exiting."
-                    );
-                    return EXIT_OK;
-                }
-                debug!("Wait mode is disabled and there are no queued commands, continuing");
-                break;
-            }
-            debug!("Waiting to receive a command");
-            match rx_command.recv() {
-                Ok(ControllerMessage::ConfigChanged(new_conf)) => {
-                    debug!("Config change command received");
-                    *active_config.lock() = Some(*new_conf);
-                }
-                Ok(ControllerMessage::Stop) => {
-                    debug!("Stop command received");
-                    *active_config.lock() = None;
-                }
-                Ok(ControllerMessage::Exit) => {
-                    debug!("Exit command received");
-                    return EXIT_OK;
-                }
-                Err(e) => {
-                    warn!("Error recv from cmd queue {e}");
-                    return EXIT_OK;
-                }
-            }
-        }
-
-        let shared_configs = SharedConfigs {
-            active: active_config.clone(),
-            previous: previous_config.clone(),
-        };
-
-        debug!("Config ready, start processing");
-        let exitstatus = run(shared_configs, status_structs.clone(), rx_command.clone());
-        debug!("Processing ended with status {exitstatus:?}");
-
-        match exitstatus {
-            Err(e) => {
-                error!("{e}");
-                if !wait {
-                    return EXIT_PROCESSING_ERROR;
-                }
-            }
-            Ok(ExitState::Exit) => {
-                debug!("Exiting");
-                return EXIT_OK;
-            }
-            Ok(ExitState::Restart) => {
-                debug!("Restarting with new config");
-            }
-        };
-    }
+    run_engine(engine_config)
 }
 
 fn main() {
     std::process::exit(main_process());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_spec_with_modules() {
+        let (level, modules) =
+            parse_log_spec("warn, camilladsp::wasapi_backend=trace , tungstenite=off").unwrap();
+        assert_eq!(level, LevelFilter::Warn);
+        assert_eq!(
+            modules,
+            vec![
+                ("camilladsp::wasapi_backend".to_string(), LevelFilter::Trace),
+                ("tungstenite".to_string(), LevelFilter::Off),
+            ]
+        );
+    }
+
+    #[test]
+    fn log_spec_defaults_to_info() {
+        let (level, modules) = parse_log_spec("camilladsp::filters=debug").unwrap();
+        assert_eq!(level, LevelFilter::Info);
+        assert_eq!(modules.len(), 1);
+    }
+
+    #[test]
+    fn log_spec_rejects_bad_levels() {
+        assert!(parse_log_spec("loud").is_err());
+        assert!(parse_log_spec("camilladsp::filters=loud").is_err());
+        assert!(parse_log_spec("camilladsp::filters").is_err());
+    }
 }
