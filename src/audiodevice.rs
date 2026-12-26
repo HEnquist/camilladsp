@@ -257,26 +257,25 @@ pub fn new_playback_device(conf: config::Devices) -> Box<dyn PlaybackDevice> {
     }
 }
 
+pub(crate) fn effective_capture_samplerate(conf: &config::Devices) -> usize {
+    if conf.resampler.is_none()
+        || matches!(conf.capture, config::CaptureDevice::SignalGenerator { .. })
+    {
+        conf.samplerate()
+    } else {
+        conf.capture_samplerate()
+    }
+}
+
 /// Create a capture device.
 pub fn new_capture_device(conf: config::Devices) -> Box<dyn CaptureDevice> {
-    // Use `capture_samplerate` from config if given, and resampling is enabled.
-    // Else, use `samplerate`.
-    let capture_samplerate = if let Some(capture_rate) = conf.capture_samplerate
-        && conf.resampler.is_some()
-    {
-        capture_rate.get()
-    } else {
-        conf.samplerate()
-    };
-    if let Some(cr) = conf.capture_samplerate
-        && cr.get() != conf.samplerate()
-        && conf.resampler.is_none()
-    {
+    let capture_samplerate = effective_capture_samplerate(&conf);
+    let diff_rates = conf.capture_samplerate() != conf.samplerate();
+    if diff_rates && conf.resampler.is_none() {
         warn!(
             "Resampling is disabled and capture_samplerate is different than samplerate, ignoring capture_samplerate."
         );
     }
-    let diff_rates = capture_samplerate != conf.samplerate();
     // Check for non-optimal resampling settings
     if !diff_rates && conf.resampler.is_some() && !conf.rate_adjust() {
         warn!(
@@ -402,7 +401,7 @@ pub fn new_capture_device(conf: config::Devices) -> Box<dyn CaptureDevice> {
             signal, channels, ..
         } => Box::new(generatordevice::GeneratorDevice {
             signal,
-            samplerate: conf.samplerate(),
+            samplerate: capture_samplerate,
             channels: channels.get(),
             chunksize: conf.chunksize(),
         }),
