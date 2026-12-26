@@ -1234,6 +1234,8 @@ pub enum BiquadComboParameters {
     LinkwitzRileyLowpass { freq: FiniteF64, order: usize },
     ButterworthHighpass { freq: FiniteF64, order: usize },
     ButterworthLowpass { freq: FiniteF64, order: usize },
+    BesselHighpass { freq: FiniteF64, order: usize },
+    BesselLowpass { freq: FiniteF64, order: usize },
     Tilt { gain: FiniteF64 },
     NPointPeq { bands: Vec<PeqBand> },
     GraphicEqualizer(GraphicEqualizerParameters),
