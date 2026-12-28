@@ -921,6 +921,18 @@ pub fn open_card_ctl(card: i32, nonblock: bool) -> Option<Ctl> {
     Some(c)
 }
 
+/// Handle the pending events of an HCtl. Only a card that is gone is an error. Other errors,
+/// such as an event for a control that alsa-lib does not know about, do not affect the audio
+/// and are only logged.
+pub fn handle_hctl_events(h: &HCtl) -> Res<()> {
+    match h.handle_events() {
+        Ok(ev) => trace!("hctl handle events {ev}"),
+        Err(err) if Errno::from_raw(err.errno()) == Errno::ENODEV => return Err(Box::new(err)),
+        Err(err) => warn!("Error when handling control events: {err}"),
+    }
+    Ok(())
+}
+
 /// The playback pitch control of a UAC2 gadget, if `pcmdevice` has one.
 pub fn find_playback_pitch<'a>(h: &'a HCtl, pcmdevice: &alsa::PCM) -> Option<Elem<'a>> {
     let pcminfo = pcmdevice.info().ok()?;

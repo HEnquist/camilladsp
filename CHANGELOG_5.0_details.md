@@ -314,6 +314,12 @@ See [CHANGELOG.md](CHANGELOG.md) for the short version.
   This applies to both the default and the threaded backend.
   It is not done with the file, stdin and signal generator capture devices, which have no clock
   of their own and run ahead of the playback, so nothing they deliver is ever late.
+- Several Alsa calls that can fail, for example when a USB device is unplugged, caused a panic.
+  A capture device that disappears is now reported as a capture error.
+  If the controls of a card can't be opened, a warning is logged and audio runs without them,
+  which means no linked volume and mute, no pitch control, and no stop when the source is inactive.
+  An error for a single control event is also only logged.
+  This applies to both the default and the threaded backend.
 
 ### Alsa, threaded backend
 These apply to the optional `threaded-alsa` build feature.

@@ -49,10 +49,10 @@ use crate::alsa_backend::buffermanager::{
 use crate::alsa_backend::utils::{
     CaptureElements, CaptureParams, CaptureResult, ElemData, FileDescriptors, PlaybackParams,
     STALLED_AT_END_OF_STREAM, capture_time, drain_playback, ensure_capture_running, find_elem,
-    find_playback_pitch, list_channels_as_text, list_device_names, list_formats_as_text,
-    list_samplerates_as_text, open_card_ctl, open_card_hctl, pick_preferred_format, process_events,
-    recover_suspended_pcm, restart_capture_pcm, resume_capture_pcm, state_desc,
-    sync_linked_controls,
+    find_playback_pitch, handle_hctl_events, list_channels_as_text, list_device_names,
+    list_formats_as_text, list_samplerates_as_text, open_card_ctl, open_card_hctl,
+    pick_preferred_format, process_events, recover_suspended_pcm, restart_capture_pcm,
+    resume_capture_pcm, state_desc, sync_linked_controls,
 };
 use crate::utils::rate_controller::{LevelReading, RateAdjustReporter};
 use crate::utils::resampling::{ChunkResampler, new_resampler, resampler_is_async};
@@ -323,8 +323,7 @@ fn capture_buffer(
                             };
                         }
                         if let Some(h) = hctl {
-                            let ev = h.handle_events()?;
-                            trace!("hctl handle events {ev}");
+                            handle_hctl_events(h)?;
                         }
                     }
                     if pollresult.pcm {
