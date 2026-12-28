@@ -140,8 +140,12 @@ pub fn list_hw_devices(input: bool) -> Vec<(String, String)> {
 
 pub fn list_pcm_devices(input: bool) -> Vec<(String, String)> {
     let mut names = Vec::new();
-    let Ok(hints) = HintIter::new_str(None, "pcm") else {
-        return names;
+    let hints = match HintIter::new_str(None, "pcm") {
+        Ok(hints) => hints,
+        Err(err) => {
+            warn!("Unable to list the Alsa pcm devices: {err}");
+            return names;
+        }
     };
     let direction = if input {
         Direction::Capture
@@ -588,6 +592,10 @@ impl<'a> ElemData<'a> {
         self.element
     }
 
+    fn id(&self) -> ElemId {
+        self.element.get_id().expect("only fails if out of memory")
+    }
+
     pub fn read_as_int(&self) -> Option<i32> {
         self.element
             .read()
@@ -604,19 +612,15 @@ impl<'a> ElemData<'a> {
 
     pub fn read_volume_in_db(&self, ctl: &Ctl) -> Option<f32> {
         self.read_as_int().and_then(|intval| {
-            let id = self.element.get_id().ok()?;
-            ctl.convert_to_db(&id, intval as i64)
+            ctl.convert_to_db(&self.id(), intval as i64)
                 .ok()
                 .map(|v| v.to_db())
         })
     }
 
     pub fn write_volume_in_db(&self, ctl: &Ctl, value: f32) {
-        let Ok(id) = self.element.get_id() else {
-            return;
-        };
         let intval = ctl.convert_from_db(
-            &id,
+            &self.id(),
             alsa::mixer::MilliBel::from_db(value),
             alsa::Round::Floor,
         );
@@ -626,17 +630,15 @@ impl<'a> ElemData<'a> {
     }
 
     pub fn write_as_int(&self, value: i32) {
-        if let Ok(mut elval) = ElemValue::new(ElemType::Integer)
-            && elval.set_integer(0, value).is_some()
-        {
+        let mut elval = ElemValue::new(ElemType::Integer).expect("only fails if out of memory");
+        if elval.set_integer(0, value).is_some() {
             self.element.write(&elval).unwrap_or_default();
         }
     }
 
     pub fn write_as_bool(&self, value: bool) {
-        if let Ok(mut elval) = ElemValue::new(ElemType::Boolean)
-            && elval.set_boolean(0, value).is_some()
-        {
+        let mut elval = ElemValue::new(ElemType::Boolean).expect("only fails if out of memory");
+        if elval.set_boolean(0, value).is_some() {
             self.element.write(&elval).unwrap_or_default();
         }
     }

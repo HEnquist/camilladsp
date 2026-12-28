@@ -1137,7 +1137,7 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                 let playback_restarted_inner = playback_restarted.clone();
                 let processing_params_inner = processing_params.clone();
 
-                let innerhandle = match thread::Builder::new()
+                let innerhandle = thread::Builder::new()
                     .name("AlsaPlaybackInner".to_string())
                     .spawn(move || {
                         let mut buf_manager =
@@ -1229,16 +1229,8 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                                     .unwrap_or(());
                             }
                         }
-                    }) {
-                    Ok(handle) => handle,
-                    Err(err) => {
-                        status_channel
-                            .send(StatusMessage::PlaybackError(err.to_string()))
-                            .unwrap_or(());
-                        barrier.wait();
-                        return;
-                    }
-                };
+                    })
+                    .expect("can spawn inner playback thread");
 
                 match rx_state_dev.recv() {
                     Ok(AlsaThreadState::Ready(binary_format, pitch_speed)) => {
@@ -1434,7 +1426,8 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                     }
                 }
                 innerhandle.join().unwrap_or(());
-            })?;
+            })
+            .expect("can spawn playback thread");
         Ok(Box::new(handle))
     }
 }
@@ -1503,7 +1496,7 @@ impl CaptureDevice for AlsaCaptureDevice {
                 let capture_status_inner = capture_status.clone();
                 let processing_params_inner = processing_params.clone();
 
-                let innerhandle = match thread::Builder::new()
+                let innerhandle = thread::Builder::new()
                     .name("AlsaCaptureInner".to_string())
                     .spawn(move || {
                         let mut buf_manager = CaptureBufferManager::new(
@@ -1522,17 +1515,11 @@ impl CaptureDevice for AlsaCaptureDevice {
                             Ok((pcmdevice, sample_format)) => {
                                 let binary_format = sample_format.to_binary_format();
 
-                                let pcminfo = match pcmdevice.info() {
-                                    Ok(info) => info,
-                                    Err(err) => {
-                                        tx_state_dev
-                                            .send(AlsaThreadState::Error(err.to_string()))
-                                            .unwrap_or(());
-                                        return;
-                                    }
-                                };
-                                let fds = match pcmdevice.get() {
-                                    Ok(fds) => fds,
+                                let (pcminfo, fds) = match pcmdevice
+                                    .info()
+                                    .and_then(|info| Ok((info, pcmdevice.get()?)))
+                                {
+                                    Ok(info_and_fds) => info_and_fds,
                                     Err(err) => {
                                         tx_state_dev
                                             .send(AlsaThreadState::Error(err.to_string()))
@@ -1640,12 +1627,9 @@ impl CaptureDevice for AlsaCaptureDevice {
                                 };
 
                                 if let Some(h) = &hctl {
-                                    match h.get() {
-                                        Ok(ctl_fds) => file_descriptors.fds.extend(ctl_fds.iter()),
-                                        Err(err) => warn!(
-                                            "Unable to get HCtl poll descriptors for card {card}: {err}"
-                                        ),
-                                    }
+                                    let ctl_fds =
+                                        h.get().expect("an open HCtl has poll descriptors");
+                                    file_descriptors.fds.extend(ctl_fds.iter());
 
                                     capture_elements.find_elements(
                                         h,
@@ -1852,16 +1836,8 @@ impl CaptureDevice for AlsaCaptureDevice {
                                     .unwrap_or(());
                             }
                         }
-                    }) {
-                    Ok(handle) => handle,
-                    Err(err) => {
-                        status_channel
-                            .send(StatusMessage::CaptureError(err.to_string()))
-                            .unwrap_or(());
-                        barrier.wait();
-                        return;
-                    }
-                };
+                    })
+                    .expect("can spawn inner capture thread");
 
                 match rx_state_dev.recv() {
                     Ok(AlsaThreadState::Ready(binary_format, pitch_speed)) => {
@@ -2147,7 +2123,8 @@ impl CaptureDevice for AlsaCaptureDevice {
                 drop(tx_inner_command);
                 drop(rx_dev);
                 innerhandle.join().unwrap_or(());
-            })?;
+            })
+            .expect("can spawn capture thread");
         Ok(Box::new(handle))
     }
 }

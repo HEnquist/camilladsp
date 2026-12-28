@@ -791,8 +791,11 @@ fn capture_loop_bytes(
     processing_params: &Arc<ProcessingParameters>,
 ) {
     let io = pcmdevice.io_bytes();
-    let pcminfo = match pcmdevice.info() {
-        Ok(info) => info,
+    let (pcminfo, fds) = match pcmdevice
+        .info()
+        .and_then(|info| Ok((info, pcmdevice.get()?)))
+    {
+        Ok(info_and_fds) => info_and_fds,
         Err(err) => {
             channels
                 .status
@@ -805,18 +808,6 @@ fn capture_loop_bytes(
     let card = pcminfo.get_card();
     let device = pcminfo.get_device();
     let subdevice = pcminfo.get_subdevice();
-
-    let fds = match pcmdevice.get() {
-        Ok(fds) => fds,
-        Err(err) => {
-            channels
-                .status
-                .send(StatusMessage::CaptureError(err.to_string()))
-                .unwrap_or(());
-            channels.audio.send(AudioMessage::EndOfStream).unwrap_or(());
-            return;
-        }
-    };
     trace!("File descriptors: {fds:?}");
     let nbr_pcm_fds = fds.len();
     let mut file_descriptors = FileDescriptors { fds, nbr_pcm_fds };
@@ -830,10 +821,8 @@ fn capture_loop_bytes(
     let ctl = open_card_ctl(card, true);
 
     if let Some(h) = &hctl {
-        match h.get() {
-            Ok(ctl_fds) => file_descriptors.fds.extend(ctl_fds.iter()),
-            Err(err) => warn!("Unable to get HCtl poll descriptors for card {card}: {err}"),
-        }
+        let ctl_fds = h.get().expect("an open HCtl has poll descriptors");
+        file_descriptors.fds.extend(ctl_fds.iter());
         element_loopback = find_elem(
             h,
             ElemIface::PCM,
@@ -1279,7 +1268,8 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                         barrier.wait();
                     }
                 }
-            })?;
+            })
+            .expect("can spawn playback thread");
         Ok(Box::new(handle))
     }
 }
@@ -1389,7 +1379,8 @@ impl CaptureDevice for AlsaCaptureDevice {
                         barrier.wait();
                     }
                 }
-            })?;
+            })
+            .expect("can spawn capture thread");
         Ok(Box::new(handle))
     }
 }
