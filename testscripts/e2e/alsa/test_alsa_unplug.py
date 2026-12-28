@@ -118,11 +118,16 @@ def plug():
 
 
 def check_unplug_and_return(cdsp, plug, error):
-    """Unplug the card, check that the session ends with `error`, and start it again."""
+    """Unplug the card, check that the session ends with `error`, and start it again.
+
+    The message has to be the one from the device. That is normally ENODEV, but the kernel
+    cuts off the open files a moment before it marks the PCM as disconnected, and a wait
+    that wakes up in between gives EIO.
+    """
     plug.unplug()
     reason = cdsp.poll_until_true("GetStopReason", lambda value: value != "None")
     assert list(reason) == [error]
-    assert "No such device" in reason[error]
+    assert any(text in reason[error] for text in ("No such device", "I/O error")), reason
     cdsp.poll_until("GetState", "Inactive")
     plug.wait_until_released()
 
