@@ -140,7 +140,9 @@ pub fn list_hw_devices(input: bool) -> Vec<(String, String)> {
 
 pub fn list_pcm_devices(input: bool) -> Vec<(String, String)> {
     let mut names = Vec::new();
-    let hints = HintIter::new_str(None, "pcm").unwrap();
+    let Ok(hints) = HintIter::new_str(None, "pcm") else {
+        return names;
+    };
     let direction = if input {
         Direction::Capture
     } else {
@@ -602,15 +604,19 @@ impl<'a> ElemData<'a> {
 
     pub fn read_volume_in_db(&self, ctl: &Ctl) -> Option<f32> {
         self.read_as_int().and_then(|intval| {
-            ctl.convert_to_db(&self.element.get_id().unwrap(), intval as i64)
+            let id = self.element.get_id().ok()?;
+            ctl.convert_to_db(&id, intval as i64)
                 .ok()
                 .map(|v| v.to_db())
         })
     }
 
     pub fn write_volume_in_db(&self, ctl: &Ctl, value: f32) {
+        let Ok(id) = self.element.get_id() else {
+            return;
+        };
         let intval = ctl.convert_from_db(
-            &self.element.get_id().unwrap(),
+            &id,
             alsa::mixer::MilliBel::from_db(value),
             alsa::Round::Floor,
         );
@@ -620,15 +626,17 @@ impl<'a> ElemData<'a> {
     }
 
     pub fn write_as_int(&self, value: i32) {
-        let mut elval = ElemValue::new(ElemType::Integer).unwrap();
-        if elval.set_integer(0, value).is_some() {
+        if let Ok(mut elval) = ElemValue::new(ElemType::Integer)
+            && elval.set_integer(0, value).is_some()
+        {
             self.element.write(&elval).unwrap_or_default();
         }
     }
 
     pub fn write_as_bool(&self, value: bool) {
-        let mut elval = ElemValue::new(ElemType::Boolean).unwrap();
-        if elval.set_boolean(0, value).is_some() {
+        if let Ok(mut elval) = ElemValue::new(ElemType::Boolean)
+            && elval.set_boolean(0, value).is_some()
+        {
             self.element.write(&elval).unwrap_or_default();
         }
     }
@@ -871,6 +879,59 @@ impl<'a> CaptureElements<'a> {
     }
 }
 
+/// Open and load the HCtl interface of a card. Returns `None` if the device has no card,
+/// or if the control interface could not be opened or loaded.
+pub fn open_card_hctl(card: i32, nonblock: bool) -> Option<HCtl> {
+    if card < 0 {
+        return None;
+    }
+    let h = match HCtl::new(&format!("hw:{card}"), nonblock) {
+        Ok(h) => h,
+        Err(err) => {
+            warn!("Unable to open HCtl for card {card}: {err}");
+            return None;
+        }
+    };
+    if let Err(err) = h.load() {
+        warn!("Unable to load HCtl for card {card}: {err}");
+        return None;
+    }
+    Some(h)
+}
+
+/// Open the Ctl interface of a card and subscribe to events. Returns `None` if the device
+/// has no card, or if opening or subscribing fails.
+pub fn open_card_ctl(card: i32, nonblock: bool) -> Option<Ctl> {
+    if card < 0 {
+        return None;
+    }
+    let c = match Ctl::new(&format!("hw:{card}"), nonblock) {
+        Ok(c) => c,
+        Err(err) => {
+            warn!("Unable to open Ctl for card {card}: {err}");
+            return None;
+        }
+    };
+    if let Err(err) = c.subscribe_events(true) {
+        warn!("Unable to subscribe to Ctl events for card {card}: {err}");
+        return None;
+    }
+    Some(c)
+}
+
+/// The playback pitch control of a UAC2 gadget, if `pcmdevice` has one.
+pub fn find_playback_pitch<'a>(h: &'a HCtl, pcmdevice: &alsa::PCM) -> Option<Elem<'a>> {
+    let pcminfo = pcmdevice.info().ok()?;
+    find_elem(
+        h,
+        ElemIface::PCM,
+        Some(pcminfo.get_device()),
+        Some(pcminfo.get_subdevice()),
+        "Playback Pitch 1000000",
+    )
+    .map(ElemData::into_element)
+}
+
 pub fn find_elem<'a>(
     hctl: &'a HCtl,
     iface: ElemIface,
@@ -885,7 +946,8 @@ pub fn find_elem<'a>(
     if let Some(subdev) = subdevice {
         elem_id.set_subdevice(subdev);
     }
-    elem_id.set_name(&CString::new(name).unwrap());
+    let c_name = CString::new(name).ok()?;
+    elem_id.set_name(&c_name);
     let element = hctl.find_elem(&elem_id);
     debug!("Look up element with name {name}");
     element.map(|e| {
@@ -920,5 +982,18 @@ pub fn sync_linked_controls(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_card_controls_return_none_without_panicking() {
+        assert!(open_card_hctl(-1, false).is_none());
+        assert!(open_card_ctl(-1, true).is_none());
+        assert!(open_card_hctl(999, false).is_none());
+        assert!(open_card_ctl(999, true).is_none());
     }
 }

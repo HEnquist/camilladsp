@@ -53,9 +53,10 @@ use crate::alsa_backend::threaded_buffermanager::{
 use crate::alsa_backend::utils::{
     CaptureElements, CaptureParams, CaptureResult, ElemData, FileDescriptors,
     STALLED_AT_END_OF_STREAM, capture_time, drain_playback, ensure_capture_running, find_elem,
-    list_channels_as_text, list_device_names, list_formats_as_text, list_samplerates_as_text,
-    pick_preferred_format, process_events, recover_suspended_pcm, restart_capture_pcm,
-    resume_capture_pcm, state_desc, sync_linked_controls,
+    find_playback_pitch, list_channels_as_text, list_device_names, list_formats_as_text,
+    list_samplerates_as_text, open_card_ctl, open_card_hctl, pick_preferred_format, process_events,
+    recover_suspended_pcm, restart_capture_pcm, resume_capture_pcm, state_desc,
+    sync_linked_controls,
 };
 use crate::utils::rate_controller::RateAdjustReporter;
 use crate::utils::resampling::{ChunkResampler, new_resampler, resampler_is_async};
@@ -321,30 +322,6 @@ fn apply_playback_write_result(
             was_stalled
         }
     }
-}
-
-/// Open and load the control interface of a card. Returns `None` if the device has no card,
-/// or if the control interface could not be opened.
-fn open_card_hctl(card: i32, nonblock: bool) -> Option<HCtl> {
-    if card < 0 {
-        return None;
-    }
-    let h = HCtl::new(&format!("hw:{card}"), nonblock).ok()?;
-    h.load().unwrap_or_default();
-    Some(h)
-}
-
-/// The playback pitch control of a UAC2 gadget, if `pcmdevice` has one.
-fn find_playback_pitch<'a>(h: &'a HCtl, pcmdevice: &alsa::PCM) -> Option<Elem<'a>> {
-    let pcminfo = pcmdevice.info().ok()?;
-    find_elem(
-        h,
-        ElemIface::PCM,
-        Some(pcminfo.get_device()),
-        Some(pcminfo.get_subdevice()),
-        "Playback Pitch 1000000",
-    )
-    .map(ElemData::into_element)
 }
 
 /// Set the playback pitch of a UAC2 gadget from a capture speed. The pitch is the reciprocal,
@@ -886,7 +863,7 @@ fn capture_buffer(
                         };
                     }
                     if let Some(h) = hctl {
-                        let ev = h.handle_events().unwrap();
+                        let ev = h.handle_events()?;
                         trace!("hctl handle events {ev}");
                     }
                 }
@@ -1160,7 +1137,7 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                 let playback_restarted_inner = playback_restarted.clone();
                 let processing_params_inner = processing_params.clone();
 
-                let innerhandle = thread::Builder::new()
+                let innerhandle = match thread::Builder::new()
                     .name("AlsaPlaybackInner".to_string())
                     .spawn(move || {
                         let mut buf_manager =
@@ -1252,8 +1229,16 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                                     .unwrap_or(());
                             }
                         }
-                    })
-                    .unwrap();
+                    }) {
+                    Ok(handle) => handle,
+                    Err(err) => {
+                        status_channel
+                            .send(StatusMessage::PlaybackError(err.to_string()))
+                            .unwrap_or(());
+                        barrier.wait();
+                        return;
+                    }
+                };
 
                 match rx_state_dev.recv() {
                     Ok(AlsaThreadState::Ready(binary_format, pitch_speed)) => {
@@ -1449,8 +1434,7 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                     }
                 }
                 innerhandle.join().unwrap_or(());
-            })
-            .unwrap();
+            })?;
         Ok(Box::new(handle))
     }
 }
@@ -1519,7 +1503,7 @@ impl CaptureDevice for AlsaCaptureDevice {
                 let capture_status_inner = capture_status.clone();
                 let processing_params_inner = processing_params.clone();
 
-                let innerhandle = thread::Builder::new()
+                let innerhandle = match thread::Builder::new()
                     .name("AlsaCaptureInner".to_string())
                     .spawn(move || {
                         let mut buf_manager = CaptureBufferManager::new(
@@ -1538,18 +1522,30 @@ impl CaptureDevice for AlsaCaptureDevice {
                             Ok((pcmdevice, sample_format)) => {
                                 let binary_format = sample_format.to_binary_format();
 
-                                let pcminfo = pcmdevice.info().unwrap();
+                                let pcminfo = match pcmdevice.info() {
+                                    Ok(info) => info,
+                                    Err(err) => {
+                                        tx_state_dev
+                                            .send(AlsaThreadState::Error(err.to_string()))
+                                            .unwrap_or(());
+                                        return;
+                                    }
+                                };
+                                let fds = match pcmdevice.get() {
+                                    Ok(fds) => fds,
+                                    Err(err) => {
+                                        tx_state_dev
+                                            .send(AlsaThreadState::Error(err.to_string()))
+                                            .unwrap_or(());
+                                        return;
+                                    }
+                                };
                                 let card = pcminfo.get_card();
                                 let device = pcminfo.get_device();
                                 let subdevice = pcminfo.get_subdevice();
 
                                 let hctl = open_card_hctl(card, true);
-                                let ctl =
-                                    (card >= 0).then(|| Ctl::new(&format!("hw:{card}"), true).unwrap());
-
-                                if let Some(c) = &ctl {
-                                    c.subscribe_events(true).unwrap();
-                                }
+                                let ctl = open_card_ctl(card, true);
 
                                 // Looked up before reporting ready, so the outer thread knows
                                 // whether rate adjust goes to the device or to the resampler.
@@ -1616,7 +1612,6 @@ impl CaptureDevice for AlsaCaptureDevice {
                                 let mut ring_full = false;
                                 let mut pushed_frames = 0u64;
 
-                                let fds = pcmdevice.get().unwrap();
                                 let nbr_pcm_fds = fds.len();
                                 let mut file_descriptors = FileDescriptors { fds, nbr_pcm_fds };
 
@@ -1645,8 +1640,12 @@ impl CaptureDevice for AlsaCaptureDevice {
                                 };
 
                                 if let Some(h) = &hctl {
-                                    let ctl_fds = h.get().unwrap();
-                                    file_descriptors.fds.extend(ctl_fds.iter());
+                                    match h.get() {
+                                        Ok(ctl_fds) => file_descriptors.fds.extend(ctl_fds.iter()),
+                                        Err(err) => warn!(
+                                            "Unable to get HCtl poll descriptors for card {card}: {err}"
+                                        ),
+                                    }
 
                                     capture_elements.find_elements(
                                         h,
@@ -1853,8 +1852,16 @@ impl CaptureDevice for AlsaCaptureDevice {
                                     .unwrap_or(());
                             }
                         }
-                    })
-                    .unwrap();
+                    }) {
+                    Ok(handle) => handle,
+                    Err(err) => {
+                        status_channel
+                            .send(StatusMessage::CaptureError(err.to_string()))
+                            .unwrap_or(());
+                        barrier.wait();
+                        return;
+                    }
+                };
 
                 match rx_state_dev.recv() {
                     Ok(AlsaThreadState::Ready(binary_format, pitch_speed)) => {
@@ -2140,8 +2147,7 @@ impl CaptureDevice for AlsaCaptureDevice {
                 drop(tx_inner_command);
                 drop(rx_dev);
                 innerhandle.join().unwrap_or(());
-            })
-            .unwrap();
+            })?;
         Ok(Box::new(handle))
     }
 }

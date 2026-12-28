@@ -24,8 +24,8 @@ use crate::utils::ringbuffer::{BacklogTrimmer, on_playback_restart};
 use crate::utils::rt_priority::{
     demote_current_thread_from_real_time, promote_current_thread_to_real_time,
 };
-use alsa::ctl::{Ctl, ElemId, ElemIface, ElemType, ElemValue};
-use alsa::hctl::{Elem, HCtl};
+use alsa::ctl::{Ctl, ElemIface, ElemType, ElemValue};
+use alsa::hctl::HCtl;
 use alsa::pcm::{Access, Format, Frames, HwParams};
 use alsa::poll::Descriptors;
 use alsa::{Direction, PCM, ValueOr};
@@ -33,7 +33,6 @@ use alsa_sys;
 use crossbeam_channel;
 use nix::errno::Errno;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
-use std::ffi::CString;
 use std::fmt::Debug;
 use std::sync::LazyLock;
 use std::sync::{Arc, Barrier};
@@ -50,9 +49,10 @@ use crate::alsa_backend::buffermanager::{
 use crate::alsa_backend::utils::{
     CaptureElements, CaptureParams, CaptureResult, ElemData, FileDescriptors, PlaybackParams,
     STALLED_AT_END_OF_STREAM, capture_time, drain_playback, ensure_capture_running, find_elem,
-    list_channels_as_text, list_device_names, list_formats_as_text, list_samplerates_as_text,
-    pick_preferred_format, process_events, recover_suspended_pcm, restart_capture_pcm,
-    resume_capture_pcm, state_desc, sync_linked_controls,
+    find_playback_pitch, list_channels_as_text, list_device_names, list_formats_as_text,
+    list_samplerates_as_text, open_card_ctl, open_card_hctl, pick_preferred_format, process_events,
+    recover_suspended_pcm, restart_capture_pcm, resume_capture_pcm, state_desc,
+    sync_linked_controls,
 };
 use crate::utils::rate_controller::{LevelReading, RateAdjustReporter};
 use crate::utils::resampling::{ChunkResampler, new_resampler, resampler_is_async};
@@ -323,7 +323,7 @@ fn capture_buffer(
                             };
                         }
                         if let Some(h) = hctl {
-                            let ev = h.handle_events().unwrap();
+                            let ev = h.handle_events()?;
                             trace!("hctl handle events {ev}");
                         }
                     }
@@ -511,22 +511,11 @@ fn playback_loop_bytes(
     let mut buffer = vec![0u8; params.chunksize * params.bytes_per_frame];
     let zero_stall_buf =
         vec![0u8; buf_manager.data().buffersize() as usize * params.bytes_per_frame];
-    let pcminfo = pcmdevice.info().unwrap();
-    let card = pcminfo.get_card();
-    let device = pcminfo.get_device();
-    let subdevice = pcminfo.get_subdevice();
-    let mut element_uac2_gadget: Option<Elem> = None;
-    // Virtual devices such as pcm plugins don't have a hw card ID
-    // Only try to create the HCtl when the device has an ID
-    let h = (card >= 0).then(|| HCtl::new(&format!("hw:{card}"), false).unwrap());
-    if let Some(h) = &h {
-        h.load().unwrap();
-        let mut elid_uac2_gadget = ElemId::new(ElemIface::PCM);
-        elid_uac2_gadget.set_device(device);
-        elid_uac2_gadget.set_subdevice(subdevice);
-        elid_uac2_gadget.set_name(&CString::new("Playback Pitch 1000000").unwrap());
-        element_uac2_gadget = h.find_elem(&elid_uac2_gadget);
-    }
+    let h = pcmdevice
+        .info()
+        .ok()
+        .and_then(|info| open_card_hctl(info.get_card(), false));
+    let element_uac2_gadget = h.as_ref().and_then(|h| find_playback_pitch(h, pcmdevice));
     if element_uac2_gadget.is_some() {
         info!("Playback device supports rate adjust");
     }
@@ -802,12 +791,32 @@ fn capture_loop_bytes(
     processing_params: &Arc<ProcessingParameters>,
 ) {
     let io = pcmdevice.io_bytes();
-    let pcminfo = pcmdevice.info().unwrap();
+    let pcminfo = match pcmdevice.info() {
+        Ok(info) => info,
+        Err(err) => {
+            channels
+                .status
+                .send(StatusMessage::CaptureError(err.to_string()))
+                .unwrap_or(());
+            channels.audio.send(AudioMessage::EndOfStream).unwrap_or(());
+            return;
+        }
+    };
     let card = pcminfo.get_card();
     let device = pcminfo.get_device();
     let subdevice = pcminfo.get_subdevice();
 
-    let fds = pcmdevice.get().unwrap();
+    let fds = match pcmdevice.get() {
+        Ok(fds) => fds,
+        Err(err) => {
+            channels
+                .status
+                .send(StatusMessage::CaptureError(err.to_string()))
+                .unwrap_or(());
+            channels.audio.send(AudioMessage::EndOfStream).unwrap_or(());
+            return;
+        }
+    };
     trace!("File descriptors: {fds:?}");
     let nbr_pcm_fds = fds.len();
     let mut file_descriptors = FileDescriptors { fds, nbr_pcm_fds };
@@ -817,20 +826,14 @@ fn capture_loop_bytes(
 
     let mut capture_elements = CaptureElements::default();
 
-    // Virtual devices such as pcm plugins don't have a hw card ID
-    // Only try to create the HCtl when the device has an ID
-    let hctl = (card >= 0).then(|| HCtl::new(&format!("hw:{card}"), true).unwrap());
-    let ctl = (card >= 0).then(|| Ctl::new(&format!("hw:{card}"), true).unwrap());
-
-    if let Some(c) = &ctl {
-        c.subscribe_events(true).unwrap();
-    }
+    let hctl = open_card_hctl(card, true);
+    let ctl = open_card_ctl(card, true);
 
     if let Some(h) = &hctl {
-        let ctl_fds = h.get().unwrap();
-        file_descriptors.fds.extend(ctl_fds.iter());
-        //println!("{:?}", file_descriptors.fds);
-        h.load().unwrap();
+        match h.get() {
+            Ok(ctl_fds) => file_descriptors.fds.extend(ctl_fds.iter()),
+            Err(err) => warn!("Unable to get HCtl poll descriptors for card {card}: {err}"),
+        }
         element_loopback = find_elem(
             h,
             ElemIface::PCM,
@@ -1276,8 +1279,7 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                         barrier.wait();
                     }
                 }
-            })
-            .unwrap();
+            })?;
         Ok(Box::new(handle))
     }
 }
@@ -1387,8 +1389,7 @@ impl CaptureDevice for AlsaCaptureDevice {
                         barrier.wait();
                     }
                 }
-            })
-            .unwrap();
+            })?;
         Ok(Box::new(handle))
     }
 }
