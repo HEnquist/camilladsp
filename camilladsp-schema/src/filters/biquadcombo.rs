@@ -76,6 +76,16 @@ pub fn validate_config(
                 );
             }
         }
+        config::BiquadComboParameters::BesselHighpass { freq, order }
+        | config::BiquadComboParameters::BesselLowpass { freq, order } => {
+            check_freq(&mut issues, freq.get(), maxfreq);
+            if !(1..=20).contains(order) {
+                issues.invalid(
+                    issue_path!["order"],
+                    "Bessel order must be between 1 and 20",
+                );
+            }
+        }
         config::BiquadComboParameters::Tilt { gain } => {
             if *gain <= -100.0 {
                 issues.invalid(issue_path!["gain"], "Gain must be > -100");
