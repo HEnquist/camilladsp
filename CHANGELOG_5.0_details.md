@@ -314,6 +314,12 @@ See [CHANGELOG.md](CHANGELOG.md) for the short version.
   This applies to both the default and the threaded backend.
   It is not done with the file, stdin and signal generator capture devices, which have no clock
   of their own and run ahead of the playback, so nothing they deliver is ever late.
+- Several Alsa calls that can fail, for example when a USB device is unplugged, caused a panic.
+  A capture device that disappears is now reported as a capture error.
+  If the controls of a card can't be opened, a warning is logged and audio runs without them,
+  which means no linked volume and mute, no pitch control, and no stop when the source is inactive.
+  An error for a single control event is also only logged.
+  This applies to both the default and the threaded backend.
 
 ### Alsa, threaded backend
 These apply to the optional `threaded-alsa` build feature.
@@ -338,6 +344,10 @@ These apply to the optional `threaded-alsa` build feature.
   chunk below the target.
 - Stopping CamillaDSP while the playback device was stalled hung, since the playback thread kept
   waiting to write to the stalled device.
+- When the playback device failed, for example because it was unplugged, the playback thread kept
+  trying to write the same data. The session never ended, and the log filled up quickly.
+  The thread now stops. This also applies when it fails while there is only silence to play,
+  which was not reported at all.
 - On a pause, the playback device was paused, and then unpaused right away to write silence while
   waiting for data. The pause was still recorded, so further pauses were ignored and the device
   was not drained at the end of the stream. The device now keeps running on silence during a

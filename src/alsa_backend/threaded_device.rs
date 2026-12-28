@@ -53,7 +53,8 @@ use crate::alsa_backend::threaded_buffermanager::{
 use crate::alsa_backend::utils::{
     CaptureElements, CaptureParams, CaptureResult, ElemData, FileDescriptors,
     STALLED_AT_END_OF_STREAM, capture_time, drain_playback, ensure_capture_running, find_elem,
-    list_channels_as_text, list_device_names, list_formats_as_text, list_samplerates_as_text,
+    find_playback_pitch, handle_hctl_events, list_channels_as_text, list_device_names,
+    list_formats_as_text, list_samplerates_as_text, open_card_ctl, open_card_hctl,
     pick_preferred_format, process_events, recover_suspended_pcm, restart_capture_pcm,
     resume_capture_pcm, state_desc, sync_linked_controls,
 };
@@ -265,13 +266,12 @@ fn prepare_playback_bytes(
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn apply_playback_write_result(
-    playback_res: Res<PlaybackResult>,
+    playback_res: PlaybackResult,
     bytes_to_play: usize,
     buffer: &[u8],
     queued_bytes: &mut usize,
     write_remainder: &mut Vec<u8>,
     was_stalled: bool,
-    status_channel: &crossbeam_channel::Sender<StatusMessage>,
     recover_on_first_stall: Option<(
         &alsa::PCM,
         &alsa::pcm::IO<u8>,
@@ -281,7 +281,7 @@ fn apply_playback_write_result(
     )>,
 ) -> bool {
     match playback_res {
-        Ok(PlaybackResult::Normal(bytes_written)) => {
+        PlaybackResult::Normal(bytes_written) => {
             let bytes_written = bytes_written.min(bytes_to_play);
             *queued_bytes = queued_bytes.saturating_sub(bytes_written);
             if bytes_written < bytes_to_play {
@@ -292,7 +292,7 @@ fn apply_playback_write_result(
             }
             false
         }
-        Ok(PlaybackResult::Stalled) => {
+        PlaybackResult::Stalled => {
             if write_remainder.is_empty() {
                 write_remainder.extend_from_slice(&buffer[0..bytes_to_play]);
             }
@@ -314,37 +314,7 @@ fn apply_playback_write_result(
             }
             true
         }
-        Err(msg) => {
-            status_channel
-                .send(StatusMessage::PlaybackError(msg.to_string()))
-                .unwrap_or(());
-            was_stalled
-        }
     }
-}
-
-/// Open and load the control interface of a card. Returns `None` if the device has no card,
-/// or if the control interface could not be opened.
-fn open_card_hctl(card: i32, nonblock: bool) -> Option<HCtl> {
-    if card < 0 {
-        return None;
-    }
-    let h = HCtl::new(&format!("hw:{card}"), nonblock).ok()?;
-    h.load().unwrap_or_default();
-    Some(h)
-}
-
-/// The playback pitch control of a UAC2 gadget, if `pcmdevice` has one.
-fn find_playback_pitch<'a>(h: &'a HCtl, pcmdevice: &alsa::PCM) -> Option<Elem<'a>> {
-    let pcminfo = pcmdevice.info().ok()?;
-    find_elem(
-        h,
-        ElemIface::PCM,
-        Some(pcminfo.get_device()),
-        Some(pcminfo.get_subdevice()),
-        "Playback Pitch 1000000",
-    )
-    .map(ElemData::into_element)
 }
 
 /// Set the playback pitch of a UAC2 gadget from a capture speed. The pitch is the reciprocal,
@@ -491,7 +461,7 @@ fn run_playback_inner_loop<C>(
                 }
             };
 
-            let playback_res = play_buffer(
+            let playback_res = match play_buffer(
                 &buffer[0..bytes_to_play],
                 pcmdevice,
                 io,
@@ -501,7 +471,17 @@ fn run_playback_inner_loop<C>(
                 buf_manager,
                 &silence_buf,
                 playback_restarted,
-            );
+            ) {
+                Ok(res) => res,
+                Err(err) => {
+                    // The device has failed, for example because it was unplugged. The error
+                    // ends the session, and the queued data can never be played.
+                    status_channel_inner
+                        .send(StatusMessage::PlaybackError(err.to_string()))
+                        .unwrap_or(());
+                    break;
+                }
+            };
             let was_stalled = device_stalled;
             device_stalled = apply_playback_write_result(
                 playback_res,
@@ -510,7 +490,6 @@ fn run_playback_inner_loop<C>(
                 &mut sample_queue_bytes,
                 &mut write_remainder,
                 device_stalled,
-                status_channel_inner,
                 Some((pcmdevice, io, buf_manager, bytes_per_frame, &silence_buf)),
             );
             if device_stalled {
@@ -642,7 +621,7 @@ fn run_playback_inner_loop<C>(
                         }
                         let silence_bytes = chunksize * bytes_per_frame;
                         buffer[..silence_bytes].fill(0);
-                        let _ = play_buffer(
+                        let silence_res = play_buffer(
                             &buffer[..silence_bytes],
                             pcmdevice,
                             io,
@@ -655,6 +634,16 @@ fn run_playback_inner_loop<C>(
                             &silence_buf,
                             playback_restarted,
                         );
+                        // A `DeviceError` is a timeout while priming, which a stalled device
+                        // can give, so just try again. Anything else is a failed device.
+                        if let Err(err) = silence_res
+                            && !err.is::<DeviceError>()
+                        {
+                            status_channel_inner
+                                .send(StatusMessage::PlaybackError(err.to_string()))
+                                .unwrap_or(());
+                            break;
+                        }
                     }
                 }
                 Err(rt_channel::RecvTimeoutError::Disconnected) => {
@@ -886,8 +875,7 @@ fn capture_buffer(
                         };
                     }
                     if let Some(h) = hctl {
-                        let ev = h.handle_events().unwrap();
-                        trace!("hctl handle events {ev}");
+                        handle_hctl_events(h)?;
                     }
                 }
                 if pollresult.pcm {
@@ -1253,7 +1241,7 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                             }
                         }
                     })
-                    .unwrap();
+                    .expect("can spawn inner playback thread");
 
                 match rx_state_dev.recv() {
                     Ok(AlsaThreadState::Ready(binary_format, pitch_speed)) => {
@@ -1450,7 +1438,7 @@ impl PlaybackDevice for AlsaPlaybackDevice {
                 }
                 innerhandle.join().unwrap_or(());
             })
-            .unwrap();
+            .expect("can spawn playback thread");
         Ok(Box::new(handle))
     }
 }
@@ -1538,18 +1526,24 @@ impl CaptureDevice for AlsaCaptureDevice {
                             Ok((pcmdevice, sample_format)) => {
                                 let binary_format = sample_format.to_binary_format();
 
-                                let pcminfo = pcmdevice.info().unwrap();
+                                let (pcminfo, fds) = match pcmdevice
+                                    .info()
+                                    .and_then(|info| Ok((info, pcmdevice.get()?)))
+                                {
+                                    Ok(info_and_fds) => info_and_fds,
+                                    Err(err) => {
+                                        tx_state_dev
+                                            .send(AlsaThreadState::Error(err.to_string()))
+                                            .unwrap_or(());
+                                        return;
+                                    }
+                                };
                                 let card = pcminfo.get_card();
                                 let device = pcminfo.get_device();
                                 let subdevice = pcminfo.get_subdevice();
 
                                 let hctl = open_card_hctl(card, true);
-                                let ctl =
-                                    (card >= 0).then(|| Ctl::new(&format!("hw:{card}"), true).unwrap());
-
-                                if let Some(c) = &ctl {
-                                    c.subscribe_events(true).unwrap();
-                                }
+                                let ctl = open_card_ctl(card, true);
 
                                 // Looked up before reporting ready, so the outer thread knows
                                 // whether rate adjust goes to the device or to the resampler.
@@ -1616,7 +1610,6 @@ impl CaptureDevice for AlsaCaptureDevice {
                                 let mut ring_full = false;
                                 let mut pushed_frames = 0u64;
 
-                                let fds = pcmdevice.get().unwrap();
                                 let nbr_pcm_fds = fds.len();
                                 let mut file_descriptors = FileDescriptors { fds, nbr_pcm_fds };
 
@@ -1645,7 +1638,8 @@ impl CaptureDevice for AlsaCaptureDevice {
                                 };
 
                                 if let Some(h) = &hctl {
-                                    let ctl_fds = h.get().unwrap();
+                                    let ctl_fds =
+                                        h.get().expect("an open HCtl has poll descriptors");
                                     file_descriptors.fds.extend(ctl_fds.iter());
 
                                     capture_elements.find_elements(
@@ -1854,7 +1848,7 @@ impl CaptureDevice for AlsaCaptureDevice {
                             }
                         }
                     })
-                    .unwrap();
+                    .expect("can spawn inner capture thread");
 
                 match rx_state_dev.recv() {
                     Ok(AlsaThreadState::Ready(binary_format, pitch_speed)) => {
@@ -2141,7 +2135,7 @@ impl CaptureDevice for AlsaCaptureDevice {
                 drop(rx_dev);
                 innerhandle.join().unwrap_or(());
             })
-            .unwrap();
+            .expect("can spawn capture thread");
         Ok(Box::new(handle))
     }
 }
