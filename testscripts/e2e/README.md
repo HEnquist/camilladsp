@@ -96,6 +96,10 @@ snd-dummy instead of the system timer. It is only used by `alsa/test_alsa_stall.
 the Dummy playback to make a device stall the way a UAC2 gadget does when the host closes its
 stream. Without that card those tests skip.
 
+`alsa/test_alsa_unplug.py` unbinds the loopback card from its driver while CamillaDSP uses it, to
+act like an unplugged USB device, and then binds it again. That needs root, so those tests skip
+unless `sudo` works without a password.
+
 Rate adjust is tested against a loopback cable whose `PCM Rate Shift 100000` control the test
 skews, not against snd-dummy, which has no control over its clock. The adjust loop then has to
 bring the capture cable's own shift to the same value, and the tests read that back from the
