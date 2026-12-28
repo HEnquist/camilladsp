@@ -344,6 +344,10 @@ These apply to the optional `threaded-alsa` build feature.
   chunk below the target.
 - Stopping CamillaDSP while the playback device was stalled hung, since the playback thread kept
   waiting to write to the stalled device.
+- When the playback device failed, for example because it was unplugged, the playback thread kept
+  trying to write the same data. The session never ended, and the log filled up quickly.
+  The thread now stops. This also applies when it fails while there is only silence to play,
+  which was not reported at all.
 - On a pause, the playback device was paused, and then unpaused right away to write silence while
   waiting for data. The pause was still recorded, so further pauses were ignored and the device
   was not drained at the end of the stream. The device now keeps running on silence during a

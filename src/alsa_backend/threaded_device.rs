@@ -266,13 +266,12 @@ fn prepare_playback_bytes(
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn apply_playback_write_result(
-    playback_res: Res<PlaybackResult>,
+    playback_res: PlaybackResult,
     bytes_to_play: usize,
     buffer: &[u8],
     queued_bytes: &mut usize,
     write_remainder: &mut Vec<u8>,
     was_stalled: bool,
-    status_channel: &crossbeam_channel::Sender<StatusMessage>,
     recover_on_first_stall: Option<(
         &alsa::PCM,
         &alsa::pcm::IO<u8>,
@@ -282,7 +281,7 @@ fn apply_playback_write_result(
     )>,
 ) -> bool {
     match playback_res {
-        Ok(PlaybackResult::Normal(bytes_written)) => {
+        PlaybackResult::Normal(bytes_written) => {
             let bytes_written = bytes_written.min(bytes_to_play);
             *queued_bytes = queued_bytes.saturating_sub(bytes_written);
             if bytes_written < bytes_to_play {
@@ -293,7 +292,7 @@ fn apply_playback_write_result(
             }
             false
         }
-        Ok(PlaybackResult::Stalled) => {
+        PlaybackResult::Stalled => {
             if write_remainder.is_empty() {
                 write_remainder.extend_from_slice(&buffer[0..bytes_to_play]);
             }
@@ -314,12 +313,6 @@ fn apply_playback_write_result(
                 }
             }
             true
-        }
-        Err(msg) => {
-            status_channel
-                .send(StatusMessage::PlaybackError(msg.to_string()))
-                .unwrap_or(());
-            was_stalled
         }
     }
 }
@@ -468,7 +461,7 @@ fn run_playback_inner_loop<C>(
                 }
             };
 
-            let playback_res = play_buffer(
+            let playback_res = match play_buffer(
                 &buffer[0..bytes_to_play],
                 pcmdevice,
                 io,
@@ -478,7 +471,17 @@ fn run_playback_inner_loop<C>(
                 buf_manager,
                 &silence_buf,
                 playback_restarted,
-            );
+            ) {
+                Ok(res) => res,
+                Err(err) => {
+                    // The device has failed, for example because it was unplugged. The error
+                    // ends the session, and the queued data can never be played.
+                    status_channel_inner
+                        .send(StatusMessage::PlaybackError(err.to_string()))
+                        .unwrap_or(());
+                    break;
+                }
+            };
             let was_stalled = device_stalled;
             device_stalled = apply_playback_write_result(
                 playback_res,
@@ -487,7 +490,6 @@ fn run_playback_inner_loop<C>(
                 &mut sample_queue_bytes,
                 &mut write_remainder,
                 device_stalled,
-                status_channel_inner,
                 Some((pcmdevice, io, buf_manager, bytes_per_frame, &silence_buf)),
             );
             if device_stalled {
@@ -619,7 +621,7 @@ fn run_playback_inner_loop<C>(
                         }
                         let silence_bytes = chunksize * bytes_per_frame;
                         buffer[..silence_bytes].fill(0);
-                        let _ = play_buffer(
+                        let silence_res = play_buffer(
                             &buffer[..silence_bytes],
                             pcmdevice,
                             io,
@@ -632,6 +634,16 @@ fn run_playback_inner_loop<C>(
                             &silence_buf,
                             playback_restarted,
                         );
+                        // A `DeviceError` is a timeout while priming, which a stalled device
+                        // can give, so just try again. Anything else is a failed device.
+                        if let Err(err) = silence_res
+                            && !err.is::<DeviceError>()
+                        {
+                            status_channel_inner
+                                .send(StatusMessage::PlaybackError(err.to_string()))
+                                .unwrap_or(());
+                            break;
+                        }
                     }
                 }
                 Err(rt_channel::RecvTimeoutError::Disconnected) => {
