@@ -260,6 +260,7 @@ dependencies = [
  "dispatch",
  "dont-stop-me-now",
  "git-version",
+ "jiff",
  "json-patch",
  "libc",
  "log",

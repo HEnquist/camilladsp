@@ -18,6 +18,7 @@ use crate::audiodevice::*;
 use crate::config;
 use crate::filters::fftconv::ConvCoeffCache;
 use crate::pipeline;
+use crate::processors::filewriter::WriterPool;
 use crate::utils::audio_workgroup;
 use crate::utils::rt_channel::SendTimeoutError;
 use crate::utils::rt_priority::{
@@ -115,11 +116,14 @@ fn processing(
     // Later changes arrive with their coefficients already transformed, but
     // this first build happens before the barrier and before this thread is
     // promoted, so it can do its own reading.
-    let mut pipeline = pipeline::Pipeline::from_config(
+    // The FileWriter threads live as long as the session, not the pipeline.
+    let mut writer_pool = WriterPool::default();
+    let mut pipeline = pipeline::Pipeline::from_config_with_writers(
         conf_proc,
         processing_params.clone(),
         processing_pool.clone(),
         &mut ConvCoeffCache::new(),
+        &mut writer_pool,
     );
     debug!("build filters, waiting to start processing loop");
 
@@ -196,13 +200,15 @@ fn processing(
                 config::ConfigChange::Pipeline | config::ConfigChange::MixerParameters => {
                     debug!("Rebuilding pipeline.");
                     processing_params.sync_volumes_to_target();
-                    let new_pipeline = pipeline::Pipeline::from_config(
+                    let new_pipeline = pipeline::Pipeline::from_config_with_writers(
                         new_config,
                         processing_params.clone(),
                         processing_pool.clone(),
                         &mut coeff_cache,
+                        &mut writer_pool,
                     );
                     pipeline = new_pipeline;
+                    writer_pool.sweep();
                 }
                 config::ConfigChange::FilterParameters {
                     filters,
@@ -233,6 +239,9 @@ fn processing(
             }
         };
     }
+    // Waiting for the writers to empty their queues is fine at normal priority.
+    drop(pipeline);
+    writer_pool.join();
 }
 
 /// Build the shared processing thread pool. It's used for parallel filter processing.

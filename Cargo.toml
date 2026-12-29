@@ -103,6 +103,7 @@ clap = { version = "4.5.4", features = ["cargo"] }
 git-version = "0.3"
 log = "0.4.14"
 dont-stop-me-now = "0.1.0"
+jiff = "1"
 tungstenite = "0.30.0"
 native-tls = { version = "0.2.7", optional = true }
 rubato = "5.1"
